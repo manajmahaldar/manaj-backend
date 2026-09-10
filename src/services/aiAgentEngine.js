@@ -2,7 +2,7 @@ const Listing = require('../models/Listing');
 const BuyingPost = require('../models/BuyingPost');
 const User = require('../models/User');
 const Order = require('../models/Order');
-const { Groq } = require('groq-sdk');
+const { Groq, toFile } = require('groq-sdk');
 
 // Learning Models if available
 let Article, Video, Scheme;
@@ -1239,4 +1239,55 @@ async function formatFormResponse(result, user, language) {
     };
 }
 
-module.exports = { processAIRequest };
+/**
+ * Transcribe audio using Groq Speech-to-Text (Whisper Large V3)
+ * Backend ONLY API key usage with domain prompt optimization
+ */
+async function transcribeAudioWithGroq({ fileBuffer, originalName, mimeType, language }) {
+    const apiKey = process.env.GROQ_API_KEY;
+    const model = process.env.GROQ_STT_MODEL || 'whisper-large-v3';
+    if (!apiKey) {
+        throw new Error('Groq API Key is not configured on backend.');
+    }
+
+    if (!fileBuffer || fileBuffer.length === 0) {
+        throw new Error('Audio payload is empty.');
+    }
+
+    const groq = new Groq({ apiKey });
+
+    // Custom domain prompt for Matsyalink STT accuracy
+    const prompt = "Matsyalink fish marketplace voice transcript: Rui, Rohu, Katla, Mrigal, Tilapia, Pangasius, Magur, Singhi, Koi, Pabda, Bhetki, fish seed, fry, fingerling, fish feed, floating feed, sinking feed, fish medicine, kg, kilogram, ton, quintal, mound, piece, Malda, Harishchandrapur, Kaliachak.";
+
+    // ISO language mapping if passed (e.g., 'bn', 'hi', 'en')
+    const langMap = { bn: 'bn', hi: 'hi', en: 'en' };
+    const langCode = langMap[language] || (language && language.length === 2 ? language : undefined);
+
+    const filename = originalName || 'audio.webm';
+    const type = mimeType || 'audio/webm';
+
+    const startTime = Date.now();
+    const file = await toFile(fileBuffer, filename, { type });
+
+    const response = await groq.audio.transcriptions.create({
+        file,
+        model,
+        prompt,
+        ...(langCode ? { language: langCode } : {}),
+        response_format: 'json',
+        temperature: 0.0
+    });
+
+    const durationMs = Date.now() - startTime;
+    const text = (response?.text || '').trim();
+
+    console.log(`[Marketplace STT] durationMs=${durationMs} mimeType=${type} bytes=${fileBuffer.length} language=${langCode || 'auto'} model=${model} success=true`);
+
+    return {
+        success: true,
+        text,
+        language: langCode || response?.language || 'auto'
+    };
+}
+
+module.exports = { processAIRequest, transcribeAudioWithGroq };

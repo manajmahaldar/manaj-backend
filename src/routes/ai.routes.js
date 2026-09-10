@@ -1,7 +1,15 @@
 const express = require('express');
 const router = express.Router();
-const { handleAIProcess } = require('../controllers/ai.controller');
+const multer = require('multer');
+const { handleAIProcess, handleAITranscribe } = require('../controllers/ai.controller');
 const { auth } = require('../middleware/auth.middleware');
+
+// Configure Multer for audio file memory storage
+const storage = multer.memoryStorage();
+const upload = multer({
+    storage,
+    limits: { fileSize: 25 * 1024 * 1024 } // 25MB max limit
+});
 
 // Optional Auth Middleware (attaches req.user if token present)
 const optionalAuth = (req, res, next) => {
@@ -13,4 +21,8 @@ const optionalAuth = (req, res, next) => {
 // POST /api/ai/process
 router.post('/process', optionalAuth, handleAIProcess);
 
+// POST /api/ai/transcribe & POST /api/marketplace-ai/transcribe
+router.post('/transcribe', optionalAuth, upload.single('audio'), handleAITranscribe);
+
 module.exports = router;
+

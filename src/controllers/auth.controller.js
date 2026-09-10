@@ -15,8 +15,8 @@ const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-const ACCESS_TOKEN_EXPIRY  = '15m';
-const REFRESH_TOKEN_EXPIRY = '7d';
+const ACCESS_TOKEN_EXPIRY  = '30d';
+const REFRESH_TOKEN_EXPIRY = '90d';
 const REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days in ms
 const MAX_REFRESH_TOKENS_PER_USER = 5; // prevent unbounded growth
 

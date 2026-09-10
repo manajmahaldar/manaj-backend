@@ -4,6 +4,7 @@ const Report = require('../models/Report');
 const User = require('../models/User');
 const Listing = require('../models/Listing');
 const BuyingPost = require('../models/BuyingPost');
+const ContactClick = require('../models/ContactClick');
 const { auth, admin } = require('../middleware/auth.middleware');
 const { cache, clearCache } = require('../middleware/cache');
 
@@ -17,13 +18,18 @@ router.get('/stats', auth, admin, cache(300), async (req, res) => {
         const verifiedUsers = await User.countDocuments({ verifiedStatus: true });
         const pendingApprovals = await Listing.countDocuments({ status: 'pending' }) + 
                                  await BuyingPost.countDocuments({ status: 'pending' });
+        const callClicks = await ContactClick.countDocuments({ type: 'call' });
+        const whatsappClicks = await ContactClick.countDocuments({ type: 'whatsapp' });
 
         res.json({
             totalUsers,
             totalListings,
             activePosts,
             verifiedUsers,
-            pendingApprovals
+            pendingApprovals,
+            callClicks,
+            whatsappClicks,
+            totalContactClicks: callClicks + whatsappClicks
         });
     } catch (err) {
         res.status(500).send('Server error');

@@ -196,8 +196,10 @@ app.use('/api/knowledge', require('./routes/knowledge.routes.js'));
 app.use('/api/learning', require('./routes/learning/index.js'));
 app.use('/api/legal', require('./routes/legal.routes.js'));
 app.use('/api/ai', require('./routes/ai.routes.js'));
+app.use('/api/marketplace-ai', require('./routes/ai.routes.js'));
 app.use('/api/farming-ai', require('./routes/farmingAI.routes.js'));
 app.use('/api/admin/farming-ai', require('./routes/adminFarmingAI.routes.js'));
+app.use('/api/contact-clicks', require('./routes/contactClick.routes.js'));
 
 // Public hero settings endpoint
 const { getHeroSettings } = require('./controllers/media.controller');
