@@ -2,7 +2,7 @@ const Listing = require('../models/Listing');
 const BuyingPost = require('../models/BuyingPost');
 const User = require('../models/User');
 const Order = require('../models/Order');
-const { Groq, toFile } = require('groq-sdk');
+// Gemini integration (used for description generation fallback when needed)
 
 // Learning Models if available
 let Article, Video, Scheme;
@@ -19,134 +19,37 @@ const ALL_STATES = ["West Bengal", "Jharkhand", "Assam", "Odisha", "Bihar"];
 
 const normalize = (text) => (text || '').toLowerCase().trim();
 
-const EXTRACTION_SYSTEM_PROMPT = `You are a precise multilingual data extraction AI for Matsyalink, an aquaculture marketplace.
-Your task is to analyze the user's latest message, consider the current state of collected fields, and extract any new values or corrections.
+/**
+ * Deterministic intent classifier — no external AI dependency.
+ * Returns { intent, searchParams } matching the original Groq classifier output shape.
+ * Intents: 'search' | 'learning' | 'marketplace_form'
+ */
+function classifyIntent(message) {
+    const m = (message || '').toLowerCase().trim();
 
-Allowed fields:
-- actionType: "selling" or "buying"
-- category: "Fish", "Spawn", "Fingerling", "Feed", "Medicine", "Equipment"
-- productName: string (e.g. "Rohu", "Catla", "Floating Feed")
-- fishSize: string (e.g. "1-2 kg/piece")
-- feedType: string (e.g. "Starter")
-- packingSize: string (e.g. "50 kg/bag")
-- medicineType: string (e.g. "powder")
-- strength: string
-- quantity: number or string (just the numeric value)
-- unit: "kg", "gm", "pieces", "mound", "ton", "bags", "packs", "quintal", "liter", "ml", "bottles"
-- price: number or string (numeric price per unit)
-- mrp: number or string (original/maximum retail price)
-- district: "West Bengal", "Jharkhand", "Assam", "Odisha", "Bihar"
-- localDistrict: string (district name, e.g. "Malda")
-- policeStation: string (local area or police station name)
-- phoneNumber: string (10 digits)
-- additionalRequirement: string (any specific buyer requirements)
+    // Search intent: explicit search / show / find / list keywords
+    const searchKeywords = [
+        'show', 'find', 'search', 'list', 'available', 'near', 'where',
+        'দেখাও', 'খুঁজ', 'আছে কি', 'কোথায়',           // Bengali
+        'दिखाओ', 'खोजो', 'उपलब्ध',                     // Hindi
+        'ଦେଖାଅ', 'ଖୋଜ', 'ଉପଲବ୍ଧ',                     // Odia
+    ];
+    const isSearch = searchKeywords.some(kw => m.includes(kw));
 
-Rules:
-1. ONLY return a JSON object with fields that are newly mentioned, answered, or corrected in the user's latest message.
-2. If a field was NOT mentioned or has NOT changed, do NOT include it or set it to null.
-3. If the user corrects a field (e.g., "actually 700 kg" when it was 500), extract the new value.
-4. Translate and normalize units to one of: "kg", "gm", "pieces", "mound", "ton", "bags", "packs", "quintal".
-5. For district, map only to one of: "West Bengal", "Jharkhand", "Assam", "Odisha", "Bihar".
-6. Return valid JSON only, matching this structure. Do not invent fields outside the allowed list.`;
-
-async function classifyIntentWithGroq(message) {
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_MARKETPLACE_MODEL || 'llama-3.3-70b-versatile';
-    if (!apiKey) return null;
-
-    try {
-        const groq = new Groq({ apiKey });
-        const prompt = `Classify the user's intent from their message: "${message}".
-Valid intents:
-- "search": User wants to find listings, search products, check what is available, or query the marketplace (e.g., "Show me Rohu fish available near Malda", "Show Rohu under ₹200").
-- "learning": User is asking general educational/farming/aquaculture questions (e.g., "how to grow Rohu", "treatment for gill rot").
-- "marketplace_form": User wants to create a new buy requirement or sell listing, or answer a question to fill the form.
-
-Return a JSON object in this format:
-{
-  "intent": "search" or "learning" or "marketplace_form",
-  "searchParams": {
-    "productName": string or null,
-    "category": string or null,
-    "district": string or null,
-    "maxPrice": number or null
-  }
-}`;
-
-        const response = await groq.chat.completions.create({
-            messages: [{ role: 'user', content: prompt }],
-            model,
-            response_format: { type: "json_object" },
-            temperature: 0.1,
-            max_tokens: 256
-        });
-        const parsed = JSON.parse(response.choices[0]?.message?.content || '{}');
-        return parsed;
-    } catch (err) {
-        console.error('Groq classification failed:', err.message);
-        return null;
+    if (isSearch) {
+        // Best-effort field extraction from the search phrase
+        const FISH_NAMES = ['rohu', 'rui', 'katla', 'catla', 'mrigal', 'tilapia', 'pangasius', 'magur', 'singhi', 'koi', 'pabda', 'bhetki', 'hilsa', 'carp', 'রুই', 'কাতলা', 'মৃগেল'];
+        const STATES = ['west bengal', 'jharkhand', 'assam', 'odisha', 'bihar'];
+        const productName = FISH_NAMES.find(f => m.includes(f)) || null;
+        const district = STATES.find(s => m.includes(s)) || null;
+        const priceMatch = m.match(/(\d+)\s*(?:rs|₹|rupees?)?\s*(?:under|below|less)/i)
+                       || m.match(/under\s*(?:₹|rs)?\s*(\d+)/i);
+        const maxPrice = priceMatch ? parseFloat(priceMatch[1]) : null;
+        return { intent: 'search', searchParams: { productName, category: null, district, maxPrice } };
     }
-}
 
-async function extractFieldsWithGroq(message, currentState) {
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_MARKETPLACE_MODEL || 'llama-3.3-70b-versatile';
-    if (!apiKey) {
-        throw new Error('Groq API Key is not configured.');
-    }
-    const groq = new Groq({ apiKey });
-
-    const prompt = `Current State: ${JSON.stringify(currentState)}
-User's Latest Message: "${message}"
-
-Extract the updated fields in JSON format:`;
-
-    const response = await groq.chat.completions.create({
-        messages: [
-            { role: 'system', content: EXTRACTION_SYSTEM_PROMPT },
-            { role: 'user', content: prompt }
-        ],
-        model,
-        response_format: { type: "json_object" },
-        temperature: 0.1,
-        max_tokens: 1024
-    });
-
-    const content = response.choices[0]?.message?.content;
-    if (!content) {
-        throw new Error('Empty response from Groq');
-    }
-    return JSON.parse(content);
-}
-
-async function generateDescriptionWithGroq(result, language) {
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_MARKETPLACE_MODEL || 'llama-3.3-70b-versatile';
-    if (!apiKey) return null;
-    try {
-        const groq = new Groq({ apiKey });
-        const prompt = `You are a professional Matsyalink aquaculture listing assistant. Generate a highly professional, concise, and clean description (1-2 sentences) in the user's language (${language === 'bn' ? 'Bengali' : language === 'hi' ? 'Hindi' : 'English'}) based on the following structured data. Keep it highly relevant for buyers. Do not invent any extra details (like freshness, fish size, quality, grade) unless explicitly listed. Do not output anything other than the final description text:
-Data:
-- Product: ${result.productName} (${result.category})
-- Quantity: ${result.quantity} ${result.unit}
-- Price: ₹${result.price}/${result.unit}
-- Original MRP: ₹${result.mrp}
-- Location: ${result.policeStation}, ${result.localDistrict}, ${result.district}
-- Contact: ${result.phoneNumber}
-
-Description:`;
-
-        const response = await groq.chat.completions.create({
-            messages: [{ role: 'user', content: prompt }],
-            model,
-            temperature: 0.3,
-            max_tokens: 256
-        });
-        return response.choices[0]?.message?.content?.trim();
-    } catch (err) {
-        console.error('Groq description generation failed:', err.message);
-        return null;
-    }
+    // Learning intent handled by the existing isLearningQuery() function downstream
+    return { intent: 'marketplace_form', searchParams: null };
 }
 
 /**
@@ -156,8 +59,8 @@ async function processAIRequest({ message = '', context = {}, user = null, langu
     const raw = message.trim();
     const norm = normalize(raw);
 
-    // Try intent classification via Groq
-    const classification = await classifyIntentWithGroq(raw);
+    // Deterministic intent classification (no external dependency)
+    const classification = classifyIntent(raw);
     if (classification && classification.intent === 'search') {
         try {
             const params = classification.searchParams || {};
@@ -290,9 +193,642 @@ async function handleLearningQA(norm, raw, language) {
 
 function convertIndicDigitsToAscii(str = '') {
     return (str || '')
-        .replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d))
-        .replace(/[०-९]/g, d => '०१२३४५६७८९'.indexOf(d))
-        .replace(/[୦-୯]/g, d => '୦୧୨୩୪୫୬୭୮୯'.indexOf(d));
+        .replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+        .replace(/[०-९]/g, d => String('०१२३४५६७८९'.indexOf(d)))
+        .replace(/[୦-୯]/g, d => String('୦୧୨୩୪୫୬୭୮୯'.indexOf(d)));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MULTILINGUAL NUMBER WORD PARSERS
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Parse Bengali number words to a numeric value.
+ * Supports: units (শূন্য–নয়), teens (এগারো–উনিশ), tens (বিশ–নব্বই),
+ * hundreds (একশ, দুইশ, ..., নয়শ) and হাজার (thousand).
+ * Also handles compound forms like "পঞ্চাশ দুই" = 52.
+ * @param {string} text  Lowercased Bengali text
+ * @returns {number|null}
+ */
+function parseBengaliNumberWords(text) {
+    if (!text) return null;
+    const t = text.trim();
+
+    // Exact-match lookup (covers all named numbers)
+    const BN_WORDS = {
+        'শূন্য': 0,
+        'এক': 1,    'দুই': 2,    'তিন': 3,    'চার': 4,
+        'পাঁচ': 5,  'ছয়': 6,   'সাত': 7,    'আট': 8,    'নয়': 9,
+        'দশ': 10,
+        'এগারো': 11, 'বারো': 12,  'তেরো': 13,  'চৌদ্দ': 14,
+        'পনেরো': 15, 'ষোল': 16,  'সতেরো': 17, 'আঠারো': 18, 'উনিশ': 19,
+        'বিশ': 20,
+        'একুশ': 21,  'বাইশ': 22,  'তেইশ': 23,  'চব্বিশ': 24,
+        'পঁচিশ': 25, 'ছাব্বিশ': 26, 'সাতাশ': 27, 'আঠাশ': 28, 'উনত্রিশ': 29,
+        'ত্রিশ': 30,
+        'একত্রিশ': 31, 'বত্রিশ': 32, 'তেত্রিশ': 33, 'চৌত্রিশ': 34,
+        'পঁয়ত্রিশ': 35, 'ছত্রিশ': 36, 'সাতত্রিশ': 37, 'আটত্রিশ': 38, 'উনচল্লিশ': 39,
+        'চল্লিশ': 40,
+        'একচল্লিশ': 41, 'বিয়াল্লিশ': 42, 'তেতাল্লিশ': 43, 'চুয়াল্লিশ': 44,
+        'পঁয়তাল্লিশ': 45, 'ছেচল্লিশ': 46, 'সাতচল্লিশ': 47, 'আটচল্লিশ': 48, 'উনপঞ্চাশ': 49,
+        'পঞ্চাশ': 50,
+        'একান্ন': 51, 'বায়ান্ন': 52, 'তিপান্ন': 53, 'চৌয়ান্ন': 54,
+        'পঞ্চান্ন': 55, 'ছাপান্ন': 56, 'সাতান্ন': 57, 'আটান্ন': 58, 'উনষাট': 59,
+        'ষাট': 60,
+        'একষট্টি': 61, 'বাষট্টি': 62, 'তেষট্টি': 63, 'চৌষট্টি': 64,
+        'পঁয়ষট্টি': 65, 'ছেষট্টি': 66, 'সাতষট্টি': 67, 'আটষট্টি': 68, 'উনসত্তর': 69,
+        'সত্তর': 70,
+        'একাত্তর': 71, 'বাহাত্তর': 72, 'তেহাত্তর': 73, 'চুয়াত্তর': 74,
+        'পঁচাত্তর': 75, 'ছিয়াত্তর': 76, 'সাতাত্তর': 77, 'আটাত্তর': 78, 'উনআশি': 79,
+        'আশি': 80,
+        'একাশি': 81, 'বিরাশি': 82, 'তিরাশি': 83, 'চুরাশি': 84,
+        'পঁচাশি': 85, 'ছিয়াশি': 86, 'সাতাশি': 87, 'আটাশি': 88, 'উননব্বই': 89,
+        'নব্বই': 90,
+        'একানব্বই': 91, 'বিরানব্বই': 92, 'তিরানব্বই': 93, 'চুরানব্বই': 94,
+        'পঁচানব্বই': 95, 'ছিয়ানব্বই': 96, 'সাতানব্বই': 97, 'আটানব্বই': 98, 'নিরানব্বই': 99,
+        'দেড়শো': 150, 'দেড়শ': 150,
+        'একশ': 100,   'একশো': 100,
+        'দুইশ': 200,  'দুইশো': 200,  'দুশো': 200,  'দুশ': 200,
+        'তিনশ': 300,  'তিনশো': 300,
+        'চারশ': 400,  'চারশো': 400,
+        'পাঁচশ': 500, 'পাঁচশো': 500,
+        'ছয়শ': 600,  'ছয়শো': 600,
+        'সাতশ': 700,  'সাতশো': 700,
+        'আটশ': 800,   'আটশো': 800,
+        'নয়শ': 900,  'নয়শো': 900,
+        'হাজার': 1000, 'এক হাজার': 1000,
+        'দুই হাজার': 2000, 'তিন হাজার': 3000,
+        'পাঁচ হাজার': 5000, 'দশ হাজার': 10000,
+    };
+
+    // Direct match
+    if (t in BN_WORDS) return BN_WORDS[t];
+
+    // Compound: try to split and accumulate
+    // Sort keys by length descending so longer keys match first
+    const keys = Object.keys(BN_WORDS).sort((a, b) => b.length - a.length);
+    let remaining = t;
+    let total = 0;
+    let matched = false;
+    while (remaining.length > 0) {
+        let found = false;
+        for (const k of keys) {
+            if (remaining.startsWith(k)) {
+                total += BN_WORDS[k];
+                remaining = remaining.slice(k.length).trimStart();
+                found = true;
+                matched = true;
+                break;
+            }
+        }
+        if (!found) break;
+    }
+    if (matched && remaining.length === 0) return total;
+    return null;
+}
+
+/**
+ * Parse Hindi number words to a numeric value.
+ * @param {string} text  Lowercased Hindi text
+ * @returns {number|null}
+ */
+function parseHindiNumberWords(text) {
+    if (!text) return null;
+    const t = text.trim();
+    const HI_WORDS = {
+        'शून्य': 0,
+        'एक': 1,      'दो': 2,      'तीन': 3,     'चार': 4,
+        'पाँच': 5,    'पांच': 5,    'छह': 6,      'सात': 7,    'आठ': 8,    'नौ': 9,
+        'दस': 10,
+        'ग्यारह': 11, 'बारह': 12,   'तेरह': 13,   'चौदह': 14,  'पंद्रह': 15,
+        'सोलह': 16,   'सत्रह': 17,  'अठारह': 18,  'उन्नीस': 19,
+        'बीस': 20,
+        // 21–29
+        'इक्कीस': 21,  'बाईस': 22,   'तेईस': 23,   'चौबीस': 24, 'पच्चीस': 25,
+        'छब्बीस': 26,  'सत्ताईस': 27,'अट्ठाईस': 28,'उनतीस': 29,
+        'तीस': 30,
+        // 31–39
+        'इकतीस': 31,  'बत्तीस': 32,  'तैंतीस': 33, 'चौंतीस': 34,'पैंतीस': 35,
+        'छत्तीस': 36, 'सैंतीस': 37, 'अड़तीस': 38, 'उनतालीस': 39,
+        'चालीस': 40,
+        // 41–49
+        'इकतालीस': 41,'बयालीस': 42, 'तैंतालीस': 43,'चवालीस': 44,'पैंतालीस': 45,
+        'छियालीस': 46,'सैंतालीस': 47,'अड़तालीस': 48,'उनचास': 49,
+        'पचास': 50,
+        // 51–59
+        'इक्यावन': 51, 'बावन': 52,   'तिरपन': 53,  'चौवन': 54,  'पचपन': 55,
+        'छप्पन': 56,  'सत्तावन': 57, 'अट्ठावन': 58,'उनसठ': 59,
+        'साठ': 60,
+        // 61–69
+        'इकसठ': 61,   'बासठ': 62,   'तिरसठ': 63,  'चौंसठ': 64, 'पैंसठ': 65,
+        'छियासठ': 66, 'सड़सठ': 67,  'अड़सठ': 68,  'उनहत्तर': 69,
+        'सत्तर': 70,
+        // 71–79
+        'इकहत्तर': 71,'बहत्तर': 72,  'तिहत्तर': 73,'चौहत्तर': 74,'पचहत्तर': 75,
+        'छिहत्तर': 76,'सतहत्तर': 77,'अठहत्तर': 78,'उन्यासी': 79,
+        'अस्सी': 80,
+        // 81–89
+        'इक्यासी': 81, 'बयासी': 82,  'तिरासी': 83, 'चौरासी': 84,'पचासी': 85,
+        'छियासी': 86, 'सत्तासी': 87,'अट्ठासी': 88,'नवासी': 89,
+        'नब्बे': 90,
+        // 91–99
+        'इक्यानवे': 91,'बानवे': 92,  'तिरानवे': 93,'चौरानवे': 94,'पचानवे': 95,
+        'छियानवे': 96,'सत्तानवे': 97,'अट्ठानवे': 98,'निन्यानवे': 99,
+        // Hundreds
+        'डेढ़ सौ': 150, 'डेढ़सौ': 150,
+        'सौ': 100,     'एक सौ': 100,
+        'दो सौ': 200,  'तीन सौ': 300,  'चार सौ': 400,
+        'पांच सौ': 500,'पाँच सौ': 500,
+        'छह सौ': 600,  'सात सौ': 700,  'आठ सौ': 800,  'नौ सौ': 900,
+        // Thousands
+        'हजार': 1000,    'एक हजार': 1000,  'दो हजार': 2000,
+        'तीन हजार': 3000,'चार हजार': 4000,
+        'पांच हजार': 5000,'पाँच हजार': 5000,
+        'दस हजार': 10000,
+        // ── STT phonetic variants: English numbers spoken/transcribed in Devanagari ──
+        // Common when users say English number words while using Hindi STT
+        'वन': 1,       'टू': 2,        'थ्री': 3,     'फोर': 4,     'फाइव': 5,
+        'सिक्स': 6,    'सेवन': 7,      'एट': 8,       'नाइन': 9,    'टेन': 10,
+        'ट्वेंटी': 20, 'थर्टी': 30,   'फोर्टी': 40,  'फिफ्टी': 50,
+        'सिक्सटी': 60, 'सेवेंटी': 70, 'एट्टी': 80,   'नाइनटी': 90,
+        'हंड्रेड': 100,'थाउजेंड': 1000,
+        // Alternate STT spellings (common IndicConformer / Sarvam output variations)
+        'ट्वेन्टी': 20,'थार्टी': 30,   'फोर्टी': 40,  'फिफटी': 50,
+        'सिक्स्टी': 60,'सेवेन्टी': 70,'एट्टी': 80,   'नाइन्टी': 90,
+        // Extra STT variants seen in production
+        'पच्चास': 50,   // alt spelling of पचास (50)
+        'पन्दरह': 15,  // alt of पंद्रह
+        'पच्चीस': 25,  // already in dict, duplicate safe
+    };
+    if (t in HI_WORDS) return HI_WORDS[t];
+
+    const keys = Object.keys(HI_WORDS).sort((a, b) => b.length - a.length);
+    let remaining = t;
+    let total = 0;
+    let matched = false;
+    while (remaining.length > 0) {
+        let found = false;
+        for (const k of keys) {
+            if (remaining.startsWith(k)) {
+                total += HI_WORDS[k];
+                remaining = remaining.slice(k.length).trimStart();
+                found = true;
+                matched = true;
+                break;
+            }
+        }
+        if (!found) break;
+    }
+    if (matched && remaining.length === 0) return total;
+    return null;
+}
+
+/**
+ * English number words
+ * @param {string} text
+ * @returns {number|null}
+ */
+function parseEnglishNumberWords(text) {
+    if (!text) return null;
+    const EN_WORDS = {
+        'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4,
+        'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9,
+        'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14,
+        'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19,
+        'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
+        'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90,
+        'one hundred': 100, 'two hundred': 200, 'three hundred': 300, 'four hundred': 400, 'five hundred': 500,
+        'one thousand': 1000, 'two thousand': 2000, 'five thousand': 5000,
+        'hundred': 100, 'thousand': 1000,
+    };
+    const t = text.trim().toLowerCase();
+    if (t in EN_WORDS) return EN_WORDS[t];
+
+    const parts = t.split(/\s+/);
+    let total = 0;
+    let current = 0;
+    let matched = false;
+    for (const p of parts) {
+        if (p in EN_WORDS) {
+            const val = EN_WORDS[p];
+            matched = true;
+            if (val === 100 || val === 1000) {
+                current = (current === 0 ? 1 : current) * val;
+                total += current;
+                current = 0;
+            } else {
+                current += val;
+            }
+        }
+    }
+    total += current;
+    if (matched && total > 0) return total;
+    return null;
+}
+
+/**
+ * Deterministic multilingual quantity+unit extractor.
+ * Must run BEFORE Groq when context.nextField === 'quantity'.
+ *
+ * Handles:
+ *  - Arabic digits + any unit ("20 kg", "50 bags")
+ *  - Bengali digits (০-৯) + any unit ("২০ কেজি", "৫০ বস্তা")
+ *  - Bengali number words + Bengali/English units ("দুই বস্তা", "পঞ্চাশ বস্তা", "দশ কেজি")
+ *  - Hindi number words + Hindi/English units ("दस किलो")
+ *  - Odia digits (୦-୯) + any unit ("୧୦ କେଜି")
+ *  - Bare number (only quantity, no unit) in all scripts
+ *
+ * @param {string} rawText  Original message (preserves script)
+ * @param {string} language  'en'|'bn'|'hi'|'or'
+ * @returns {{ quantity: string|null, unit: string|null }}
+ */
+function extractMultilingualQuantityUnit(rawText, language) {
+    if (!rawText) return { quantity: null, unit: null };
+
+    // Step 1: Normalise Indic digits to ASCII in a copy
+    const asciiText = convertIndicDigitsToAscii(rawText);
+    const lower = asciiText.toLowerCase().trim();
+    const rawLower = rawText.toLowerCase().trim();
+
+    // ── Comprehensive unit pattern (canonical + multilingual tokens) ──
+    // Order matters: longer tokens first to avoid partial match
+    const UNIT_TOKENS = [
+        // Bengali
+        'কিলোগ্রাম', 'কিলো', 'কেজি',
+        'গ্রাম',
+        'বস্তা',
+        'ব্যাগ',
+        'প্যাকেট', 'প্যাক',
+        'পিস',
+        'লিটার',
+        'মিলিলিটার', 'মিলি',
+        'বোতল',
+        'টন',
+        'মন',
+        // Hindi
+        'किलोग्राम', 'किलो',
+        'ग्राम',
+        'बस्ता', 'बोरा',
+        'पैकेट', 'पैक',
+        'पीस',
+        'लीटर', 'लिटर',
+        'मिलीलिटर', 'मिली',
+        'बोतल',
+        'टन',
+        'मन',
+        // Odia
+        'କିଲୋଗ୍ରାମ', 'କିଲୋ', 'କେଜି',
+        'ଗ୍ରାମ',
+        'ବସ୍ତା',
+        'ପ୍ୟାକ',
+        'ଲିଟର',
+        'ଟନ',
+        // English canonical
+        'kilograms', 'kilogram', 'kilos', 'kilo', 'kg',
+        'grams', 'gram', 'gm',
+        'pieces', 'piece', 'pcs', 'pc',
+        'mounds', 'mound', 'maund', 'mon',
+        'quintal',
+        'tons', 'ton',
+        'bags', 'bag',
+        'packs', 'pack', 'packets', 'packet',
+        'liters', 'liter', 'litres', 'litre',
+        'milliliters', 'milliliter', 'ml',
+        'bottles', 'bottle',
+        // STT phonetic variants for units (common in IndicConformer output)
+        'बैस', 'बैग्स',  // बैस / बैग्स = bags (STT)
+        'किलो', 'किलोग्राम', // already in Hindi section, duplicate safe
+    ];
+
+    // Escape for regex
+    const escapedTokens = UNIT_TOKENS.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+    // ── Pattern A: Arabic/Indic digit + optional space + unit ──
+    const digitUnitRe = new RegExp(
+        `^(\\d+(?:\\.\\d+)?)\\s*(${escapedTokens.join('|')})`,
+        'i'
+    );
+    const digitUnitMatch = lower.match(digitUnitRe);
+    if (digitUnitMatch) {
+        return {
+            quantity: digitUnitMatch[1],
+            unit: normalizeUnit(digitUnitMatch[2])
+        };
+    }
+
+    // ── Pattern B: Bengali/Hindi number word + optional space + unit ──
+    // Try to match a number word prefix then a unit suffix
+    // Build a regex that matches known number words from beginning of string
+    const BN_NUMBER_WORDS = [
+        // longest first
+        'পঁচানব্বই','ছিয়ানব্বই','সাতানব্বই','আটানব্বই','নিরানব্বই',
+        'একানব্বই','বিরানব্বই','তিরানব্বই','চুরানব্বই',
+        'একাশি','বিরাশি','তিরাশি','চুরাশি','পঁচাশি','ছিয়াশি','সাতাশি','আটাশি','উননব্বই',
+        'একত্রিশ','বত্রিশ','তেত্রিশ','চৌত্রিশ','পঁয়ত্রিশ','ছত্রিশ','সাতত্রিশ','আটত্রিশ','উনচল্লিশ',
+        'একচল্লিশ','বিয়াল্লিশ','তেতাল্লিশ','চুয়াল্লিশ','পঁয়তাল্লিশ','ছেচল্লিশ','সাতচল্লিশ','আটচল্লিশ','উনপঞ্চাশ',
+        'একান্ন','বায়ান্ন','তিপান্ন','চৌয়ান্ন','পঞ্চান্ন','ছাপান্ন','সাতান্ন','আটান্ন','উনষাট',
+        'একষট্টি','বাষট্টি','তেষট্টি','চৌষট্টি','পঁয়ষট্টি','ছেষট্টি','সাতষট্টি','আটষট্টি','উনসত্তর',
+        'একাত্তর','বাহাত্তর','তেহাত্তর','চুয়াত্তর','পঁচাত্তর','ছিয়াত্তর','সাতাত্তর','আটাত্তর','উনআশি',
+        'পঁচাত্তর','ছিয়াত্তর',
+        'নব্বই','আশি','সত্তর','ষাট','পঞ্চাশ','চল্লিশ','ত্রিশ','বিশ',
+        'উনিশ','আঠারো','সতেরো','ষোল','পনেরো','চৌদ্দ','তেরো','বারো','এগারো',
+        'পাঁচশো','পাঁচশ','দুইশো','দুইশ','দুশো','দুশ','তিনশো','তিনশ',
+        'চারশো','চারশ','ছয়শো','ছয়শ','সাতশো','সাতশ','আটশো','আটশ','নয়শো','নয়শ',
+        'একশো','একশ',
+        'হাজার',
+        'শূন্য','দশ','নয়','আট','সাত','ছয়','পাঁচ','চার','তিন','দুই','এক',
+        'উনিশ','আঠারো','সতেরো','ষোল','পনেরো',
+    ];
+    const HI_NUMBER_WORDS = [
+        // Two-word hundreds/thousands first (longest, to avoid partial match)
+        'एक हजार','दो हजार','तीन हजार','चार हजार','पांच हजार','पाँच हजार','दस हजार',
+        'एक सौ','दो सौ','तीन सौ','चार सौ','पांच सौ','पाँच सौ','छह सौ','सात सौ','आठ सौ','नौ सौ',
+        'डेढ़ सौ',
+        // teens / tens
+        'उन्नीस','अठारह','सत्रह','सोलह','पंद्रह','चौदह','तेरह','बारह','ग्यारह',
+        'नब्बे','अस्सी','सत्तर','साठ','पचास','चालीस','तीस','बीस',
+        // 21–29
+        'इक्कीस','बाईस','तेईस','चौबीस','पच्चीस','छब्बीस','सत्ताईस','अट्ठाईस','उनतीस',
+        // 31–39
+        'इकतीस','बत्तीस','तैंतीस','चौंतीस','पैंतीस','छत्तीस','सैंतीस','अड़तीस','उनतालीस',
+        // 41–49
+        'इकतालीस','बयालीस','तैंतालीस','चवालीस','पैंतालीस','छियालीस','सैंतालीस','अड़तालीस','उनचास',
+        // 51–59
+        'इक्यावन','बावन','तिरपन','चौवन','पचपन','छप्पन','सत्तावन','अट्ठावन','उनसठ',
+        // 61–69
+        'इकसठ','बासठ','तिरसठ','चौंसठ','पैंसठ','छियासठ','सड़सठ','अड़सठ','उनहत्तर',
+        // 71–79
+        'इकहत्तर','बहत्तर','तिहत्तर','चौहत्तर','पचहत्तर','छिहत्तर','सतहत्तर','अठहत्तर','उन्यासी',
+        // 81–89
+        'इक्यासी','बयासी','तिरासी','चौरासी','पचासी','छियासी','सत्तासी','अट्ठासी','नवासी',
+        // 91–99
+        'इक्यानवे','बानवे','तिरानवे','चौरानवे','पचानवे','छियानवे','सत्तानवे','अट्ठानवे','निन्यानवे',
+        // units
+        'पाँच','पांच','नौ','आठ','सात','छह','चार','तीन','दो','एक','शून्य','दस',
+        'हजार','सौ',
+        // STT phonetic variants (English numbers spoken in Devanagari script)
+        'ट्वेंटी','ट्वेन्टी','थर्टी','थार्टी','फोर्टी','फिफ्टी','फियती','फिफटी',
+        'सिक्सटी','सिक्स्टी','सेवेंटी','सेवेन्टी','एट्टी','नाइनटी','नाइन्टी',
+        'वन','टू','थ्री','फोर','फाइव','सिक्स','सेवन','एट','नाइन','टेन',
+        'हंड्रेड','थाउजेंड',
+        // Extra production STT variants
+        'पच्चास','पन्दरह',
+    ];
+
+    // Try Bengali number word match against rawLower
+    const bnWordEsc = BN_NUMBER_WORDS.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const unitEsc = escapedTokens;
+    const bnWordUnitRe = new RegExp(
+        `^(${bnWordEsc.join('|')})\\s*(${unitEsc.join('|')})?$`,
+        'u'
+    );
+    const bnWordMatch = rawLower.match(bnWordUnitRe);
+    if (bnWordMatch) {
+        const qty = parseBengaliNumberWords(bnWordMatch[1]);
+        if (qty !== null) {
+            return {
+                quantity: String(qty),
+                unit: bnWordMatch[2] ? normalizeUnit(bnWordMatch[2]) : null
+            };
+        }
+    }
+
+    // Try Hindi number word match against rawLower
+    const hiWordEsc = HI_NUMBER_WORDS.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const hiWordUnitRe = new RegExp(
+        `^(${hiWordEsc.join('|')})\\s*(${unitEsc.join('|')})?$`,
+        'u'
+    );
+    const hiWordMatch = rawLower.match(hiWordUnitRe);
+    if (hiWordMatch) {
+        const qty = parseHindiNumberWords(hiWordMatch[1]);
+        if (qty !== null) {
+            return {
+                quantity: String(qty),
+                unit: hiWordMatch[2] ? normalizeUnit(hiWordMatch[2]) : null
+            };
+        }
+    }
+
+    // ── Pattern C: Bare digit (no unit) ──
+    const bareDigitMatch = lower.match(/^(\d+(?:\.\d+)?)$/);
+    if (bareDigitMatch) {
+        return { quantity: bareDigitMatch[1], unit: null };
+    }
+
+    // ── Pattern D: English number word alone ──
+    const enNum = parseEnglishNumberWords(lower);
+    if (enNum !== null) {
+        return { quantity: String(enNum), unit: null };
+    }
+
+    return { quantity: null, unit: null };
+}
+
+/**
+ * Odia number words → numeric value.
+ * @param {string} text  Lowercased Odia text
+ * @returns {number|null}
+ */
+function parseOdiaNumberWords(text) {
+    if (!text) return null;
+    const t = text.trim();
+    const OR_WORDS = {
+        'ଶୂନ୍ୟ': 0,
+        'ଏକ': 1,    'ଦୁଇ': 2,    'ତିନ': 3,   'ଚାରି': 4,
+        'ପାଞ୍ଚ': 5, 'ଛଅ': 6,    'ସାତ': 7,   'ଆଠ': 8,   'ନଅ': 9,
+        'ଦଶ': 10,
+        'ଏଗାର': 11, 'ବାର': 12,  'ତେର': 13,  'ଚଉଦ': 14,
+        'ପନ୍ଦର': 15,'ଷୋଳ': 16,  'ସତର': 17,  'ଅଠାର': 18,'ଉଣିଶ': 19,
+        'କୋଡ଼ିଏ': 20, 'ବିଶ': 20,
+        'ତିରିଶ': 30,'ଚାଳିଶ': 40,'ପଚାଶ': 50,
+        'ଷାଠ': 60, 'ସତୁରି': 70,'ଅଶୀ': 80,  'ନବେ': 90,
+        'ଶହ': 100,  'ଏକ ଶହ': 100, 'ଦୁଇ ଶହ': 200, 'ତିନ ଶହ': 300,
+        'ଚାରି ଶହ': 400, 'ପାଞ୍ଚ ଶହ': 500,
+        'ହଜାର': 1000, 'ଏକ ହଜାର': 1000, 'ଦୁଇ ହଜାର': 2000,
+    };
+    if (t in OR_WORDS) return OR_WORDS[t];
+    // Compound: accumulate
+    const keys = Object.keys(OR_WORDS).sort((a, b) => b.length - a.length);
+    let remaining = t, total = 0, matched = false;
+    while (remaining.length > 0) {
+        let found = false;
+        for (const k of keys) {
+            if (remaining.startsWith(k)) {
+                total += OR_WORDS[k];
+                remaining = remaining.slice(k.length).trimStart();
+                found = true; matched = true; break;
+            }
+        }
+        if (!found) break;
+    }
+    if (matched && remaining.length === 0) return total;
+    return null;
+}
+
+/**
+ * Deterministic price & MRP extractor supporting:
+ * - Indian formatted numbers (1,00,000)
+ * - Currency symbols/words in EN/BN/HI/OR
+ * - Multilingual number words
+ * - Price-context phrases ("price is", "দাম", "रेट", etc.)
+ * - Decimal amounts (200.50)
+ * - STT homophone variants (rupay, taaka, rupiya, etc.)
+ *
+ * IMPORTANT: This function extracts an amount ONLY.
+ * The CALLER decides what field (price/mrp/budget) it maps to based on activeField.
+ *
+ * @param {string} rawText
+ * @param {string} language
+ * @param {string} activeField  e.g. 'price' | 'mrp' | 'budget' (used for confidence only)
+ * @returns {{ success: boolean, amount: string|null, currency: string, confidence: number, method: string }}
+ */
+function extractPriceAmount(rawText, language, activeField) {
+    const FAIL = { success: false, amount: null, currency: 'INR', confidence: 0, method: 'none' };
+    if (!rawText) return FAIL;
+
+    // ── Step 1: Clean Indian-formatted numbers (e.g. 1,00,000 → 100000, 2,500 → 2500) ──
+    // We must strip commas BEFORE the ASCII conversion so that Indic-digit
+    // formatted numbers like ২,৫০০ (Bengali) or ५,०० (Hindi) are handled.
+    // The Unicode decimal-digit pattern \p{Nd} covers all script digit ranges.
+    // We apply three passes to collapse nested groups like 1,00,000.
+    let cleanedText = rawText
+        .replace(/(\p{Nd}),(\p{Nd})/gu, '$1$2')
+        .replace(/(\p{Nd}),(\p{Nd})/gu, '$1$2')
+        .replace(/(\p{Nd}),(\p{Nd})/gu, '$1$2');
+
+    const asciiText = convertIndicDigitsToAscii(cleanedText);
+    const lower = asciiText.toLowerCase().trim();
+    // rawLower keeps original script for number-word matching
+    const rawLower = rawText.toLowerCase().trim();
+
+    // ── Currency token list (regex alternation, order: longest first) ──
+    // ALL known STT variants are listed here. Adding a variant here is enough
+    // to make it recognised — no other code change is needed.
+    const currencyTokens = [
+        '₹',                                                      // symbol
+        'rupees', 'rupee', 'rupiya', 'rupaye', 'rupay', 'rupaiye', // English / STT variants
+        'rs\.', 'rs',                                             // abbreviations (rs. before rs)
+        'inr',                                                    // ISO code
+        // Bengali script (longer forms first to avoid partial match)
+        'টাকায়', 'টাকাতে', 'টাকা',
+        'taka', 'taaka',                                          // Bengali romanised
+        'রুপি',                                                   // Bengali rupee word
+        // Hindi script
+        'रुपया', 'रुपये', 'रुपए', 'रूपया', 'रूपये',
+        // Odia script
+        'ଟଙ୍କା',
+    ];
+    const currPattern = currencyTokens.join('|');
+
+    // ── Price-context words (appear BEFORE or AROUND the number) ──
+    // These signal "the next number is a price" but are stripped before number parsing.
+    const priceContextTokens = [
+        'selling price', 'sell price', 'sell rate',  // longer phrases first
+        'price', 'rate', 'cost', 'budget', 'mrp',
+        // Bengali
+        'বিক্রয় মূল্য', 'দামটা', 'দামে', 'দাম', 'দর', 'মূল্য',
+        // Hindi
+        'बिक्री मूल्य', 'रेट', 'कीमत', 'भाव', 'दाम',
+        // Odia
+        'ରେଟ', 'ଦର', 'ମୂଲ୍ୟ',
+    ];
+    const ctxPattern = priceContextTokens.join('|');
+
+    // ── Helper: detect if currency word is present in the (lower-cased, ascii) text ──
+    const hasCurrencyWord = new RegExp(currPattern, 'i').test(lower) ||
+        // also check rawLower for Indic script tokens
+        new RegExp(currencyTokens.slice(4).join('|'), 'iu').test(rawLower);
+    const hasPriceContext = new RegExp(ctxPattern, 'i').test(lower) ||
+        new RegExp(priceContextTokens.slice(5).join('|'), 'iu').test(rawLower);
+
+    // ── 1. Numeric extraction (ASCII digits, handles Indic converted to ASCII) ──
+    // Pattern: [optional currency/context prefix] NUMBER [optional currency/unit suffix]
+    const numericRe = new RegExp(
+        // Optional leading currency symbol or context word
+        `(?:(?:${currPattern}|${ctxPattern})\\s*[:=is]*\\s*)?` +
+        // The number (with optional decimal)
+        `(\\d+(?:\.\\d+)?)` +
+        // Optional trailing currency word or "per <unit>" suffix — captured but not returned
+        `(?:\\s*(?:${currPattern}|per\\s+\\w+|\\/))?`,
+        'i'
+    );
+    const numMatch = lower.match(numericRe);
+    if (numMatch && numMatch[1]) {
+        const amount = numMatch[1];
+        // Confidence is highest when we have an activeField (stage-aware call)
+        const confidence = activeField ? 0.99 : (hasCurrencyWord || hasPriceContext ? 0.95 : 0.80);
+        const method = hasCurrencyWord
+            ? 'numeric-with-currency'
+            : (hasPriceContext ? 'numeric-with-context' : 'numeric-bare');
+        return { success: true, amount, currency: 'INR', confidence, method };
+    }
+
+    // ── Unit words to strip before number-word parsing ──
+    // Users often say "দুইশো টাকা কেজি" or "दो सौ रुपये किलो" — strip the unit suffix
+    // so the number-word parser sees only the word form of the number.
+    // IMPORTANT: escape each token for use in a RegExp.
+    const unitStripTokens = [
+        // Bengali units (longer phrases first)
+        'প্রতি কেজি', 'প্রতি বস্তা', 'প্রতি',
+        'কিলোগ্রাম', 'কিলো', 'কেজি', 'বস্তা', 'প্যাকেট', 'প্যাক', 'পিস', 'গ্রাম', 'টন', 'লিটার', 'মিলি',
+        // Hindi units
+        'प्रति किलो', 'प्रति',
+        'किलोग्राम', 'किलो', 'बस्ता', 'बोरा', 'पैकेट', 'पैक', 'ग्राम', 'टन', 'लिटर', 'मिली',
+        // Odia units
+        'ପ୍ରତି', 'କିଲୋ', 'କେଜି', 'ବସ୍ତା', 'ଗ୍ରାମ', 'ଟନ',
+        // English units
+        'per kilogram', 'per kg', 'per bag', 'per pack', 'per piece', 'per liter', 'per unit',
+        'kilogram', 'kilograms', 'kilo', 'kilos', 'kg', 'gram', 'grams', 'gm',
+        'bag', 'bags', 'pack', 'packs', 'packet', 'packets',
+        'piece', 'pieces', 'pcs', 'pc',
+        'ton', 'tons', 'liter', 'litre', 'litres', 'liters', 'ml', 'bottle', 'bottles',
+    ];
+    const escapedUnitTokens = unitStripTokens.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const unitStripPattern = escapedUnitTokens.join('|');
+
+    // ── Helper: strip currency, context, AND unit words, plus common sentence fillers ──
+    // Note: \b does NOT work for Indic scripts, so we strip tokens as plain substrings.
+    const copulaPattern = '(?:^|\\s)(?:h[ae]i|hai|h[ae]|it\'?s|\\bis\\b|the|\\ba\\b|\\ban\\b|\u0939\u0948|\u0939\u094b|\u09b9\u09af\u09bc|\u09b9\u09af\u09bc\u09c7|\u09b9\u09cb|\u0b05\u0b1b\u0b3f|\u0b05\u0b1b\u0b47)(?:\\s|$)';
+    // Build a single big alternation: currency | context | units
+    const escapedCurrTokens = currencyTokens.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const escapedCtxTokens  = priceContextTokens.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const noisePattern = [...escapedCurrTokens, ...escapedCtxTokens, ...escapedUnitTokens].join('|');
+    const stripNoise = (s) => s
+        .replace(new RegExp(noisePattern, 'giu'), '')
+        .replace(new RegExp(copulaPattern, 'gi'), ' ')
+        .replace(/\s+/g, ' ').trim();
+
+    // ── 2. Bengali Number Words (e.g. "দুইশো টাকা", "পাঁচশো") ──
+    const bnStripped = stripNoise(rawLower);
+    const bnNum = parseBengaliNumberWords(bnStripped);
+    if (bnNum !== null) {
+        return { success: true, amount: String(bnNum), currency: 'INR', confidence: 0.95, method: 'bengali-number-word' };
+    }
+
+    // ── 3. Hindi Number Words (e.g. "दो सौ रुपये", "पांच सौ") ──
+    // hiStripped and bnStripped use the same stripNoise — both work on rawLower
+    const hiStripped = bnStripped; // same result since stripNoise is idempotent here
+    const hiNum = parseHindiNumberWords(hiStripped);
+    if (hiNum !== null) {
+        return { success: true, amount: String(hiNum), currency: 'INR', confidence: 0.95, method: 'hindi-number-word' };
+    }
+
+    // ── 4. Odia Number Words ──
+    const orStripped = stripNoise(rawLower);
+    const orNum = parseOdiaNumberWords(orStripped);
+    if (orNum !== null) {
+        return { success: true, amount: String(orNum), currency: 'INR', confidence: 0.93, method: 'odia-number-word' };
+    }
+
+    // ── 5. English Number Words (e.g. "two hundred rupees") ──
+    const enStripped = stripNoise(lower);
+    const enNum = parseEnglishNumberWords(enStripped);
+    if (enNum !== null) {
+        return { success: true, amount: String(enNum), currency: 'INR', confidence: 0.95, method: 'english-number-word' };
+    }
+
+    return FAIL;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,10 +838,15 @@ function convertIndicDigitsToAscii(str = '') {
 // The 6 supported categories for AI-guided listing
 const SUPPORTED_CATEGORIES = ['Fish', 'Spawn', 'Fingerling', 'Feed', 'Medicine', 'Equipment'];
 
-// Simplified flow for Fish, Spawn, Fingerling, Feed
-// Questions: sell/buy → category → product → quantity → unit → price → MRP → state → district → police station → (description)
-const GUIDED_FIELDS_SIMPLE = [
+// Simplified flow for Fish, Spawn, Fingerling, Feed - Sell
+const GUIDED_FIELDS_SIMPLE_SELL = [
     'actionType', 'category', 'productName', 'quantity', 'unit', 'price', 'mrp',
+    'district', 'localDistrict', 'policeStation', 'phoneNumber'
+];
+
+// Simplified flow for Fish, Spawn, Fingerling, Feed - Buy (NO MRP, budget only)
+const GUIDED_FIELDS_SIMPLE_BUY = [
+    'actionType', 'category', 'productName', 'quantity', 'unit', 'price',
     'district', 'localDistrict', 'policeStation', 'phoneNumber'
 ];
 
@@ -342,8 +883,9 @@ function isSimpleCategory(category) {
 }
 
 function getGuidedFields(actionType, category) {
-    // Fish, Spawn, Fingerling always use the simplified 7-step flow
-    if (isSimpleCategory(category)) return GUIDED_FIELDS_SIMPLE;
+    if (isSimpleCategory(category)) {
+        return actionType === 'buying' ? GUIDED_FIELDS_SIMPLE_BUY : GUIDED_FIELDS_SIMPLE_SELL;
+    }
     if (actionType !== 'buying') {
         if ((category || '').toLowerCase() === 'equipment') return GUIDED_FIELDS_SELL_EQUIPMENT;
         return GUIDED_FIELDS_SELL;
@@ -351,8 +893,7 @@ function getGuidedFields(actionType, category) {
     const cat = (category || '').toLowerCase();
     if (cat === 'feed') return GUIDED_FIELDS_BUY_FEED;
     if (cat === 'medicine') return GUIDED_FIELDS_BUY_MEDICINE;
-    // Unknown category or not yet set — use simple as default
-    return GUIDED_FIELDS_SIMPLE;
+    return GUIDED_FIELDS_SIMPLE_BUY;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -362,7 +903,14 @@ function getGuidedFields(actionType, category) {
 function getQuestion(field, language, result) {
     const isSelling = result.actionType !== 'buying';
     const cat = (result.category || '').toLowerCase();
-    const unit = result.unit || 'unit';
+    const isEquipment = cat === 'equipment';
+
+    // ── Unit default: match CreateListingModal.jsx rules ──────────────────────
+    // Equipment has no weight — default to 'piece'.
+    // All weight-based categories default to 'kg' (form default is 'kg').
+    // If the user has already specified a unit, use that.
+    const unit = result.unit ||
+        (isEquipment ? 'piece' : 'kg');
 
     const Q = {
         actionType: {
@@ -462,54 +1010,81 @@ function getQuestion(field, language, result) {
                 : '⚖️ କେଉଁ ୟୁନିଟ? (kg, bags, packs, pieces, gm, ton)'
         },
         price: {
+            // ── SELL flow ──
+            // Equipment: generic price (no per-unit wording at all — matches frontend form label t.priceCurrency)
+            // Medicine:  generic selling price (no weight unit)
+            // Others:    "price per <unit>" (unit = kg by default, or whatever user selected)
+            //
+            // ── BUY flow ──
+            // Equipment: generic budget question (no "per kg")
+            // Medicine:  generic budget (no weight unit)
+            // Others:    "budget per <unit>"
             en: isSelling
-                ? cat === 'equipment'
+                ? isEquipment
                     ? '💰 What is your selling price? (e.g. ₹5000, ₹12000)'
                     : cat === 'medicine'
                         ? '💰 What is your selling price? (e.g. ₹200, ₹500)'
-                        : `💰 What is your price per ${unit}? (e.g. ₹220/kg, ₹5000/ton)`
-                : cat === 'medicine'
-                    ? '💰 What is your budget / price? (e.g. ₹200, ₹500)'
-                    : `💰 What is your budget per ${unit}? (e.g. ₹220/kg, ₹2500/bag)`,
+                        : `💰 What is your price per ${unit}? (e.g. ₹220/${unit}, ₹5000/ton)`
+                : isEquipment
+                    ? '💰 What is your budget? (e.g. ₹5000, ₹20000)'
+                    : cat === 'medicine'
+                        ? '💰 What is your budget / price? (e.g. ₹200, ₹500)'
+                        : `💰 What is your budget per ${unit}? (e.g. ₹220/kg, ₹2500/bag)`,
             bn: isSelling
-                ? cat === 'equipment'
+                ? isEquipment
                     ? '💰 বিক্রয় মূল্য কত? (যেমন: ₹৫০০০, ₹১২০০০)'
                     : cat === 'medicine'
                         ? '💰 বিক্রয় মূল্য কত? (যেমন: ₹২০০, ₹৫০০)'
-                        : `💰 প্রতি ${unit} মূল্য কত? (যেমন: ₹২২০/কেজি)`
-                : cat === 'medicine'
-                    ? '💰 বাজেট/মূল্য কত? (যেমন: ₹২০০, ₹৫০০)'
-                    : `💰 প্রতি ${unit} বাজেট কত? (যেমন: ₹২২০/কেজি, ₹২৫০০/বস্তা)`,
+                        : `💰 প্রতি ${unit} মূল্য কত? (যেমন: ₹২২০/${unit === 'kg' ? 'কেজি' : unit})`
+                : isEquipment
+                    ? '💰 আপনার বাজেট কত? (যেমন: ₹৫০০০, ₹২০০০০)'
+                    : cat === 'medicine'
+                        ? '💰 বাজেট/মূল্য কত? (যেমন: ₹২০০, ₹৫০০)'
+                        : `💰 প্রতি ${unit} বাজেট কত? (যেমন: ₹২২০/${unit === 'kg' ? 'কেজি' : unit}, ₹২৫০০/বস্তা)`,
             hi: isSelling
-                ? cat === 'equipment'
+                ? isEquipment
                     ? '💰 विक्रय मूल्य क्या है? (जैसे: ₹5000, ₹12000)'
                     : cat === 'medicine'
                         ? '💰 बिक्री मूल्य कितना है? (जैसे: ₹200, ₹500)'
-                        : `💰 प्रति ${unit} कीमत कितनी है? (जैसे: ₹220/kg)`
-                : cat === 'medicine'
-                    ? '💰 बजट/मूल्य कितना? (जैसे: ₹200, ₹500)'
-                    : `💰 प्रति ${unit} बजट कितना है? (जैसे: ₹220/kg, ₹2500/bag)`,
+                        : `💰 प्रति ${unit} कीमत कितनी है? (जैसे: ₹220/${unit})`
+                : isEquipment
+                    ? '💰 आपका बजट कितना है? (जैसे: ₹5000, ₹20000)'
+                    : cat === 'medicine'
+                        ? '💰 बजट/मूल्य कितना? (जैसे: ₹200, ₹500)'
+                        : `💰 प्रति ${unit} बजट कितना है? (जैसे: ₹220/kg, ₹2500/bag)`,
             or: isSelling
-                ? cat === 'equipment'
+                ? isEquipment
                     ? '💰 ବିକ୍ରୟ ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹5000, ₹12000)'
                     : cat === 'medicine'
                         ? '💰 ବିକ୍ରୀ ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹200, ₹500)'
-                        : `💰 ପ୍ରତି ${unit} ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹220/kg)`
-                : cat === 'medicine'
-                    ? '💰 ବଜେଟ/ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹200, ₹500)'
-                    : `💰 ପ୍ରତି ${unit} ବଜେଟ୍ କେତେ? (ଯଥା: ₹220/kg, ₹2500/bag)`
+                        : `💰 ପ୍ରତି ${unit} ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹220/${unit})`
+                : isEquipment
+                    ? '💰 ଆପଣଙ୍କ ବଜେଟ୍ କେତେ? (ଯଥା: ₹5000, ₹20000)'
+                    : cat === 'medicine'
+                        ? '💰 ବଜେଟ/ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹200, ₹500)'
+                        : `💰 ପ୍ରତି ${unit} ବଜେଟ୍ କେତେ? (ଯଥା: ₹220/kg, ₹2500/bag)`
         },
         mrp: {
-            en: '🏷️ What is the MRP / Original Price? (e.g. ₹8000) — buyers will see the discount',
-            bn: '🏷️ MRP / আসল মূল্য কত? (যেমন: ₹৮০০০) — ক্রেতারা ছাড় দেখতে পাবেন',
-            hi: '🏷️ MRP / मूल मूल्य क्या है? (जैसे: ₹8000) — खरीदारों को छूट दिखेगी',
-            or: '🏷️ MRP / ମୂଳ ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹8000) — କ୍ରେତାମାନେ ଛାଡ ଦେଖିବେ'
+            // MRP is always a simple total/unit price — never "per kg" for equipment.
+            // Frontend form shows plain "MRP / Original Price" label for all categories.
+            en: isEquipment
+                ? '🏷️ What is the MRP / Original Price? (e.g. ₹6000, ₹15000) — buyers will see the discount'
+                : '🏷️ What is the MRP / Original Price? (e.g. ₹8000) — buyers will see the discount',
+            bn: isEquipment
+                ? '🏷️ MRP / আসল মূল্য কত? (যেমন: ₹৬০০০, ₹১৫০০০) — ক্রেতারা ছাড় দেখতে পাবেন'
+                : '🏷️ MRP / আসল মূল্য কত? (যেমন: ₹৮০০০) — ক্রেতারা ছাড় দেখতে পাবেন',
+            hi: isEquipment
+                ? '🏷️ MRP / मूल मूल्य क्या है? (जैसे: ₹6000, ₹15000) — खरीदारों को छूट दिखेगी'
+                : '🏷️ MRP / मूल मूल्य क्या है? (जैसे: ₹8000) — खरीदारों को छूट दिखेगी',
+            or: isEquipment
+                ? '🏷️ MRP / ମୂଳ ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹6000, ₹15000) — କ୍ରେତାମାନେ ଛାଡ ଦେଖିବେ'
+                : '🏷️ MRP / ମୂଳ ମୂଲ୍ୟ କେତେ? (ଯଥା: ₹8000) — କ୍ରେତାମାନେ ଛାଡ ଦେଖିବେ'
         },
         district: {
-            en: '📍 Which state are you buying in? (e.g. West Bengal, Jharkhand, Odisha, Assam, Bihar)',
-            bn: '📍 আপনি কোন রাজ্যে কিনতে চান? (যেমন: পশ্চিমবঙ্গ, ঝাড়খণ্ড, ওড়িশা)',
-            hi: '📍 आप किस राज्य में खरीदना चाहते हैं? (जैसे: पश्चिम बंगाल, झारखंड, ओडिशा)',
-            or: '📍 ଆପଣ କେଉଁ ରାଜ୍ୟରେ କିଣିବାକୁ ଚାହୁଁଛନ୍ତି? (ଯଥା: ପଶ୍ଚିମ ବଙ୍ଗ, ଝାଡ଼ଖଣ୍ଡ, ଓଡ଼ିଶା)'
+            en: `📍 Which state are you ${isSelling ? 'selling' : 'buying'} in? (e.g. West Bengal, Jharkhand, Odisha, Assam, Bihar)`,
+            bn: `📍 আপনি কোন রাজ্যে ${isSelling ? 'বিক্রি' : 'কিনতে'} চান? (যেমন: পশ্চিমবঙ্গ, ঝাড়খণ্ড, ওড়িশা)`,
+            hi: `📍 आप किस राज्य में ${isSelling ? 'बेचना' : 'खरीदना'} चाहते हैं? (जैसे: पश्चिम बंगाल, झारखंड, ओडिशा)`,
+            or: `📍 ଆପଣ କେଉଁ ରାଜ୍ୟରେ ${isSelling ? 'ବିକ୍ରି' : 'କିଣିବାକୁ'} ଚାହୁଁଛନ୍ତି? (ଯଥା: ପଶ୍ଚିମ ବଙ୍ଗ, ଝାଡ଼ଖଣ୍ଡ, ଓଡ଼ିଶା)`
         },
         localDistrict: {
             en: '🗺️ Which district? (e.g. Malda, Purba Medinipur, Cuttack)',
@@ -579,45 +1154,10 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
 
     const activeField = context.nextField;
 
-    // ─── 00. GROQ MULTILINGUAL EXTRACTION ──────────────────────────────────
-    let groqExtracted = false;
-    try {
-        const extracted = await extractFieldsWithGroq(raw, result);
-        console.log('Groq extracted fields:', extracted);
-        for (const [key, value] of Object.entries(extracted)) {
-            if (value !== null && value !== undefined && value !== '') {
-                if (key === 'unit') {
-                    result[key] = normalizeUnit(value);
-                } else if (key === 'district') {
-                    const stateList = ["West Bengal", "Jharkhand", "Assam", "Odisha", "Bihar"];
-                    const matchedState = stateList.find(s => s.toLowerCase() === String(value).toLowerCase());
-                    if (matchedState) {
-                        result[key] = matchedState;
-                    }
-                } else if (key === 'phoneNumber') {
-                    const digits = String(value).replace(/\D/g, '');
-                    if (digits.length === 10) {
-                        result[key] = digits;
-                    }
-                } else if (key === 'actionType') {
-                    if (['selling', 'buying'].includes(value)) {
-                        result[key] = value;
-                    }
-                } else if (key === 'category') {
-                    const validCats = ["Fish", "Spawn", "Fingerling", "Feed", "Medicine", "Equipment"];
-                    const matchedCat = validCats.find(c => c.toLowerCase() === String(value).toLowerCase());
-                    if (matchedCat) {
-                        result[key] = matchedCat;
-                    }
-                } else {
-                    result[key] = value;
-                }
-                groqExtracted = true;
-            }
-        }
-    } catch (err) {
-        console.warn('Groq extraction failed or offline, falling back to regex:', err.message);
-    }
+    // Define unitPattern at function scope for reuse across extraction sections
+    const unitPattern = '(kg|kilo|kilogram|kilograms|gm|gram|grams|piece|pieces|pcs|pc|mound|mounds|mon|maund|ton|tons|bag|bags|pack|packs|quintal|liter|litre|liters|litres|ml|milliliter|millilitre|bottle|bottles|কেজি|গ্রাম|পিস|টা|টি|টন|বস্তা|মন|লিটার|মিলি|বোতল|কিলো|কিলোগ্রাম|প্যাক|প্যাকেট|ব্যাগ)';
+
+    // ─── 00. (Groq removed — deterministic extraction handles all fields below) ──
 
     // ─── 0. CORRECTION HANDLING ───────────────────────────────────────────
     let isCorrection = false;
@@ -631,11 +1171,16 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
     }
 
     // Correcting Price / Budget
-    const priceChangeMatch = normAscii.match(/(?:change|set|update|actually\b|modify)?\s*(?:price|budget|rate)\s*(?:to|is|=)?\s*(?:rs\.?|₹|taka|inr)?\s*(\d+(?:\.\d+)?)/i) ||
+    const priceChangeMatch = normAscii.match(/(?:change|set|update|actually\b|modify)?\s*(?:price|budget|rate|selling\s+price)\s*(?:to|is|=)?\s*(?:rs\.?|₹|taka|inr|rupees?|rupiya|rupay|টাকা|रुपये)?\s*(\d+(?:\.\d+)?)/i) ||
+                             normAscii.match(/^(?:₹|rs\.?)?\s*(\d+(?:\.\d+)?)\s*(?:rs\.?|₹|rupees?|taka|টাকা|रुपये)?$/i) ||
                              normAscii.match(/^(?:price|budget)\s+(?:is\s+)?(\d+(?:\.\d+)?)$/i);
-    if (priceChangeMatch) {
-        result.price = priceChangeMatch[1];
-        isCorrection = true;
+    if (priceChangeMatch && activeField === 'price') {
+        const digitsOnly = normAscii.replace(/\s+/g, '');
+        const looksLikePhone = /^(?:\+91)?[6-9]\d{9}$/.test(digitsOnly);
+        if (!looksLikePhone) {
+            result.price = priceChangeMatch[1];
+            isCorrection = true;
+        }
     }
 
     // Direct state correction
@@ -651,33 +1196,58 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
     const buyingKw = [
         'buy', 'buying', 'need', 'require', 'requirement', 'purchase', 'kinte', 'kinbo', 'lagbe', 'chai', 'dorkar', 'khared', 'khareed',
         'ক্রয়', 'কিনতে', 'কিনব', 'ক্রয় পোস্ট', 'দরকার', 'লাগবে', 'চাই', 'কেনা',
-        'खरीदना', 'खरीद', 'चाहिए', 'क्रय', 'खरीदना है',
+        'खरीदना', 'खरीद', 'चाहिए', 'क्रय', 'खरीदना है', 'खरीदूंगा', 'खरीदनी',
         'କିଣିବା', 'କ୍ରୟ', 'ଦରକାର'
     ];
     const sellingKw = [
         'sell', 'selling', 'sale', 'sales', 'offer', 'listing', 'list', 'bechna', 'bechbo', 'bikri', 'bikroy', 'bechne', 'bechunga',
-        'বিক্রয়', 'বিক্রি', 'বেচবো', 'বিক্রয় তালিকা', 'বেচা', 'বিক্রি করতে', 'তালিকা', 'বেচব', 'তালিকা তৈরি',
+        'sail', 'sailing', // STT homophone for sell/selling
+        'বিক্রয়', 'বিক্রি', 'বেচবো', 'বিক্রয় তালিকা', 'বেচা', 'বিক্রি করতে', 'তালিকা', 'বেচব', 'তালিকা তৈরি', 'বেচতে',
         'बेचना', 'बिक्री', 'विक्रय', 'बिक्री सूची', 'बेचना है', 'बेचूंगा',
         'ବିକ୍ରୟ', 'ବିକ୍ରି', 'ବିକ୍ରି ତାଲିକା'
     ];
 
     if (!result.actionType) {
-        const isBuying = buyingKw.some(k => norm.includes(k));
-        const isSelling = sellingKw.some(k => norm.includes(k));
-        if (isBuying && !isSelling) result.actionType = 'buying';
-        else if (isSelling && !isBuying) result.actionType = 'selling';
-        else if (isBuying && isSelling) {
+        let isBuying = buyingKw.some(k => norm.includes(k));
+        let isSelling = sellingKw.some(k => norm.includes(k));
+
+        let detectedMode = null;
+        let confidence = 0;
+        let classificationMethod = 'none';
+
+        if (isBuying && !isSelling) {
+            detectedMode = 'buying';
+            confidence = 0.98;
+            classificationMethod = 'keyword-buying';
+        } else if (isSelling && !isBuying) {
+            detectedMode = 'selling';
+            confidence = norm.includes('sail') ? 0.95 : 0.98;
+            classificationMethod = norm.includes('sail') ? 'context-aware-homophone' : 'keyword-selling';
+        } else if (isBuying && isSelling) {
             const firstBuyIdx = Math.min(...buyingKw.map(k => norm.indexOf(k)).filter(i => i !== -1));
             const firstSellIdx = Math.min(...sellingKw.map(k => norm.indexOf(k)).filter(i => i !== -1));
-            result.actionType = firstBuyIdx < firstSellIdx ? 'buying' : 'selling';
+            detectedMode = firstBuyIdx < firstSellIdx ? 'buying' : 'selling';
+            confidence = 0.90;
+            classificationMethod = 'keyword-positional';
+        }
+
+        if (detectedMode) {
+            result.actionType = detectedMode;
+            console.log('[Marketplace Mode Detection]', {
+                rawTranscript: raw,
+                normalizedTranscript: norm,
+                detectedMode,
+                confidence,
+                classificationMethod
+            });
         } else if (activeField === 'actionType') {
-            if (norm.includes('sell') || norm.includes('বিক্রি') || norm.includes('बेचना') || norm.includes('ବିକ୍ରି')) {
-                result.actionType = 'selling';
-            } else if (norm.includes('buy') || norm.includes('কিনতে') || norm.includes('खरीद') || norm.includes('କିଣି')) {
-                result.actionType = 'buying';
-            } else {
-                result.actionType = 'selling';
-            }
+            console.log('[Marketplace Mode Detection]', {
+                rawTranscript: raw,
+                normalizedTranscript: norm,
+                detectedMode: null,
+                confidence: 0.25,
+                classificationMethod: 'unrecognized'
+            });
         }
     }
 
@@ -833,50 +1403,160 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
     }
 
     // ─── 9. QUANTITY & UNIT ───────────────────────────────────────────────
-    // Extended unit list to include bags, packs, pieces, and medicine units (liter, ml, bottle)
-    const unitPattern = '(kg|kilo|kilogram|kilograms|gm|gram|grams|piece|pieces|pcs|pc|mound|mounds|mon|maund|ton|tons|bag|bags|pack|packs|quintal|liter|litre|liters|litres|ml|milliliter|millilitre|bottle|bottles|কেজি|গ্রাম|পিস|টন|বস্তা|মন|লিটার|মিলি|বোতল)';
-    const qtyMatchExt = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${unitPattern}`, 'i').exec(normAscii);
-    if (qtyMatchExt) {
-        result.quantity = qtyMatchExt[1];
-        result.unit = normalizeUnit(qtyMatchExt[2]);
-    } else if (!result.quantity && activeField === 'quantity') {
-        const numMatch = normAscii.match(/^(\d+(?:\.\d+)?)$/);
-        if (numMatch) {
-            result.quantity = numMatch[1];
-        } else {
-            const textNumMap = { 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'ten': 10, 'hundred': 100, 'thousand': 1000 };
-            for (const [k, v] of Object.entries(textNumMap)) {
-                if (norm === k) { result.quantity = String(v); break; }
+    //
+    // STAGE-AWARE PRIORITY:
+    //  • When activeField === 'quantity'  → run quantity extractor, write to quantity/unit.
+    //  • When activeField is a PRICE field ('price'|'mrp')  → do NOT run the quantity
+    //    extractor at all.  A bare "200" means price, not quantity.
+    //  • Outside any specific stage  → only extract quantity if a UNIT word is present,
+    //    so that a bare number isn't stolen from the price field.
+    //
+    const PRICE_FIELDS = new Set(['price', 'mrp']);
+
+    if (activeField === 'quantity') {
+        // Stage is explicitly quantity — multilingual extractor has full authority
+        const mqResult = extractMultilingualQuantityUnit(raw, language);
+        if (mqResult.quantity !== null) {
+            result.quantity = mqResult.quantity;
+            if (mqResult.unit) result.unit = mqResult.unit;
+        }
+    } else if (!PRICE_FIELDS.has(activeField)) {
+        // Not a price stage — safe to attempt quantity extraction
+        // General extraction from ASCII text (requires an explicit unit token)
+        const qtyMatchExt = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${unitPattern}`, 'i').exec(normAscii);
+        if (qtyMatchExt) {
+            if (!result.quantity) result.quantity = qtyMatchExt[1];
+            if (!result.unit)     result.unit     = normalizeUnit(qtyMatchExt[2]);
+        } else if (!result.quantity) {
+            // Multilingual fallback — only accept if a unit was also found
+            // (prevents bare numbers from being claimed as quantity)
+            const mqFallback = extractMultilingualQuantityUnit(raw, language);
+            if (mqFallback.quantity !== null && mqFallback.unit) {
+                result.quantity = mqFallback.quantity;
+                result.unit     = mqFallback.unit;
             }
         }
     }
 
     // Unit if asked explicitly
     if (!result.unit && activeField === 'unit') {
-        const u = normalizeUnit(norm);
+        const u = normalizeUnit(norm) || normalizeUnit(raw.toLowerCase().trim());
         if (u) result.unit = u;
     }
 
-    // ─── 10b. MRP EXTRACTION ──────────────────────────────────────────────
-    const mrpRegex = /(?:mrp|original price|market price|list price)\s*(?:is|to|:|=)?\s*(?:rs\.?|₹|taka|inr|টাকা|रुपये|ଟଙ୍କା)?\s*(\d+(?:\.\d+)?)/i;
-    let mrpMatchExt = normAscii.match(mrpRegex);
-    if (!mrpMatchExt && activeField === 'mrp') {
-        mrpMatchExt = normAscii.match(/(?:rs\.?|₹|taka|inr|টাকা|रुपये|ଟଙ୍କା)?\s*(\d+(?:\.\d+)?)\s*(?:rs|taka|inr|rupees|টাকা|রুপি|ଟଙ୍କା)?/i);
-    }
-    if (mrpMatchExt) {
-        result.mrp = mrpMatchExt[1];
+    // ─── 10. PRICE / BUDGET & MRP EXTRACTION ─────────────────────────────────
+    //
+    // STAGE-AWARE PRIORITY:
+    //   activeField === 'price' → write ONLY to result.price  (sellingPrice / budget)
+    //   activeField === 'mrp'   → write ONLY to result.mrp
+    //   No stage               → only match when an explicit price-context keyword is present
+    //
+    // The two fields MUST NEVER overwrite each other.
+    //
+    // Multi-value sentences ("200 selling price and 300 MRP") are handled first so that
+    // both fields can be captured in a single turn regardless of the active field.
+    //
+
+    // ── Multi-field: explicit selling-price + MRP in same utterance ──
+    const multiPriceRe = /(?:sell(?:ing)?\s*(?:price|rate)|price|दाम|দাম|मूल्य|মূল্য)\s*[:=is]*\s*(?:₹|rs\.?|inr|টাকা|रुपये|rupees?|rupiya|rupaye)?\s*(\d+(?:\.\d+)?).*?(?:mrp|original price|market price|list price|আসল মূল্য|MRP)\s*[:=is]*\s*(?:₹|rs\.?|inr|টাকা|रुपये|rupees?|rupiya|rupaye)?\s*(\d+(?:\.\d+)?)/i;
+    const multiPriceMatch = normAscii.match(multiPriceRe);
+    if (multiPriceMatch) {
+        if (!result.price) result.price = multiPriceMatch[1];
+        if (!result.mrp)   result.mrp   = multiPriceMatch[2];
+        console.log('[Marketplace Price Extraction] rawTranscript=%j activeField=multi-field extractedPrice=%s extractedMRP=%s method=multi-field-regex',
+            raw, result.price, result.mrp);
     }
 
-    // ─── 10. PRICE / BUDGET ────────────────────────────────────────────────
-    let normAsciiForPrice = normAscii;
-    if (mrpMatchExt && mrpMatchExt[0]) {
-        normAsciiForPrice = normAscii.replace(mrpMatchExt[0], '');
+    // ── Multi-field reverse order: MRP first, then selling price ──
+    const multiPriceRe2 = /(?:mrp|original price|market price|list price|আসল মূল্য)\s*[:=is]*\s*(?:₹|rs\.?|inr|টাকা|रुपये|rupees?|rupiya|rupaye)?\s*(\d+(?:\.\d+)?).*?(?:sell(?:ing)?\s*(?:price|rate)|price|দাম|দাম|मूल्य|মূল্য)\s*[:=is]*\s*(?:₹|rs\.?|inr|টাকা|रुपये|rupees?|rupiya|rupaye)?\s*(\d+(?:\.\d+)?)/i;
+    const multiPriceMatch2 = normAscii.match(multiPriceRe2);
+    if (multiPriceMatch2) {
+        if (!result.mrp)   result.mrp   = multiPriceMatch2[1];
+        if (!result.price) result.price = multiPriceMatch2[2];
+        console.log('[Marketplace Price Extraction] rawTranscript=%j activeField=multi-field-reverse extractedPrice=%s extractedMRP=%s method=multi-field-reverse-regex',
+            raw, result.price, result.mrp);
     }
-    const priceMatchExt = normAsciiForPrice.match(/(?:rs\.?|₹|taka|inr|price|budget|rate|mullo|dam|টাকা|रुपये|ଟଙ୍କା|মূল্য|দাম)\s*[:=]?\s*(\d+(?:\.\d+)?)/) ||
-                          normAsciiForPrice.match(/(\d+(?:\.\d+)?)\s*(?:rs|taka|inr|\/kg|per kg|rupees|per bag|per pack|per piece|টাকা|রুপি|ଟଙ୍କା|প্রতি|কেজি)/) ||
-                          (activeField === 'price' && normAsciiForPrice.match(/^(\d+(?:\.\d+)?)$/));
-    if (priceMatchExt) {
-        result.price = priceMatchExt[1];
+
+    const hasMultiPriceMatch = Boolean(multiPriceMatch || multiPriceMatch2);
+
+    // ── Stage-aware: PRICE / BUDGET (activeField === 'price') ──
+    // This runs BEFORE the MRP block so that a bare "200" in the price stage
+    // is never accidentally absorbed by the MRP extractor.
+    if (activeField === 'price' && !hasMultiPriceMatch) {
+        const digitsOnlyForPhone = normAscii.replace(/\s+/g, '');
+        const looksLikePhone = /^(?:\+91)?[6-9]\d{9}$/.test(digitsOnlyForPhone);
+        if (!looksLikePhone) {
+            const priceExt = extractPriceAmount(raw, language, 'price');
+            if (priceExt.success && priceExt.amount) {
+                result.price = priceExt.amount;
+                console.log(
+                    '[Marketplace Price Extraction]\n' +
+                    '  rawTranscript=%j\n' +
+                    '  normalizedTranscript=%j\n' +
+                    '  activeField=price\n' +
+                    '  extractedAmount=%s\n' +
+                    '  currencyDetected=%s\n' +
+                    '  confidence=%s\n' +
+                    '  method=%s',
+                    raw, norm,
+                    priceExt.amount, priceExt.currency,
+                    priceExt.confidence, priceExt.method
+                );
+            } else {
+                console.log('[Marketplace Price Extraction] activeField=price extraction_failed rawTranscript=%j', raw);
+            }
+        }
+    }
+
+    // ── Stage-aware: MRP (activeField === 'mrp') ──
+    if (activeField === 'mrp' && !hasMultiPriceMatch) {
+        const digitsOnlyForPhone = normAscii.replace(/\s+/g, '');
+        const looksLikePhone = /^(?:\+91)?[6-9]\d{9}$/.test(digitsOnlyForPhone);
+        if (!looksLikePhone) {
+            const mrpExt = extractPriceAmount(raw, language, 'mrp');
+            if (mrpExt.success && mrpExt.amount) {
+                result.mrp = mrpExt.amount;
+                console.log(
+                    '[Marketplace Price Extraction]\n' +
+                    '  rawTranscript=%j\n' +
+                    '  normalizedTranscript=%j\n' +
+                    '  activeField=mrp\n' +
+                    '  extractedAmount=%s\n' +
+                    '  currencyDetected=%s\n' +
+                    '  confidence=%s\n' +
+                    '  method=%s',
+                    raw, norm,
+                    mrpExt.amount, mrpExt.currency,
+                    mrpExt.confidence, mrpExt.method
+                );
+            } else {
+                console.log('[Marketplace Price Extraction] activeField=mrp extraction_failed rawTranscript=%j', raw);
+            }
+        }
+    }
+
+    // ── Non-stage MRP fallback: only when MRP keyword is explicit ──
+    if (!result.mrp && activeField !== 'mrp') {
+        const mrpRegex = /(?:mrp|original price|market price|list price)\s*(?:is|to|:|=)?\s*(?:rs\.?|₹|taka|inr|টাকা|रुपये|ଟଙ୍କା)?\s*(\d+(?:\.\d+)?)/i;
+        const mrpMatchExt = normAscii.match(mrpRegex);
+        if (mrpMatchExt) {
+            result.mrp = mrpMatchExt[1];
+        }
+    }
+
+    // ── Non-stage price fallback: only when a price-context keyword is present ──
+    if (!result.price && activeField !== 'price') {
+        const hasPriceCtxWord = /(?:price|rate|cost|budget|দাম|দর|মূল্য|রেট|রেট|रेट|कीमत|भाव|₹|rs\.?|rupees?|rupiya|rupay|টাকা|रुपये)/iu.test(raw);
+        if (hasPriceCtxWord) {
+            // Strip any already-extracted MRP portion to avoid bleeding
+            let normAsciiForPrice = normAscii;
+            const mrpPortion = normAscii.match(/(?:mrp|original price)\s*[:=]?\s*\d+(?:\.\d+)?/i);
+            if (mrpPortion) normAsciiForPrice = normAscii.replace(mrpPortion[0], '');
+            const priceExtFallback = extractPriceAmount(normAsciiForPrice, language, null);
+            if (priceExtFallback.success && priceExtFallback.amount) {
+                result.price = priceExtFallback.amount;
+            }
+        }
     }
 
     // ─── 11. PHONE NUMBER ─────────────────────────────────────────────────
@@ -928,7 +1608,11 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
     }
 
     // ─── 14. FALLBACK PRODUCT NAME ─────────────────────────────────────────
-    if (!result.productName && result.category && activeField !== 'productName') {
+    // NOTE: Do NOT apply fallback when activeField is 'category' or 'actionType'.
+    // Those steps collect category/intent keywords (e.g. "मछली" = fish, "বিক্রি" = sell)
+    // which would otherwise be mistaken as the product name.
+    const _categoryAnsweringFields = new Set(['actionType', 'category']);
+    if (!result.productName && result.category && activeField !== 'productName' && !_categoryAnsweringFields.has(activeField)) {
         let cleaned = norm
             .replace(/(?:\+91[\s-]?)?[6-9]\d{9}/g, '')
             .replace(new RegExp(`\\d+(?:\\.\\d+)?\\s*${unitPattern}`, 'gi'), '')
@@ -942,6 +1626,8 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
 
     // ─── 15. VALIDATION FEEDBACK ──────────────────────────────────────────
     if (activeField === 'quantity' && norm && !result.quantity) {
+        // Do NOT repeat the quantity error if the user gave a number word without a unit.
+        // (The multilingual extractor already ran above; if it failed it's truly unrecognised.)
         const fb = {
             en: 'Please specify a valid quantity. (e.g. 1000 kg, 50 bags, 20 packs)',
             bn: 'দয়া করে সঠিক পরিমাণ বলুন। (যেমন: ১০০০ কেজি, ৫০ বস্তা, ২০ প্যাক)',
@@ -949,6 +1635,13 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
             or: 'ଦୟାକରି ସଠିକ ପରିମାଣ କୁହନ୍ତୁ। (ଯଥା: 1000 kg, 50 bags, 20 packs)'
         }[language];
         return { type: 'guided_creation', intent: 'marketplace_form', reply: fb, extractedData: { ...result, nextField: activeField } };
+    }
+
+    // If quantity was captured but unit is still missing — ask only for unit, do NOT repeat quantity question
+    if (activeField === 'quantity' && result.quantity && !result.unit) {
+        // Advance nextField to 'unit' so the next question is unit-specific
+        // (formatFormResponse will pick it up via getNextMissingField)
+        // No action needed here; the flow continues to formatFormResponse naturally.
     }
 
     if (activeField === 'price' && norm && !result.price) {
@@ -980,18 +1673,79 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
 function normalizeUnit(unitStr) {
     if (!unitStr) return '';
     const u = unitStr.toLowerCase().trim();
-    if (['kg', 'kilo', 'kilogram', 'kilograms', 'কেজি', 'କେଜି'].includes(u)) return 'kg';
-    if (['gm', 'gram', 'grams', 'g', 'গ্রাম', 'গ্রামের', 'ଗ୍ରାମ'].includes(u)) return 'gm';
-    if (['piece', 'pieces', 'pc', 'pcs', 'টি', 'ପିସ', 'ଟି'].includes(u)) return 'pieces';
-    if (['mound', 'mounds', 'mon', 'maund', 'মন', 'ମଣ'].includes(u)) return 'mound';
-    if (['ton', 'tons', 't', 'ଟନ', 'ଟନ୍', 'টন'].includes(u)) return 'ton';
-    if (['bag', 'bags', 'বস্তা', 'ବସ୍ତା'].includes(u)) return 'bags';
-    if (['pack', 'packs', 'packet', 'packets', 'প্যাক', 'ପ୍ୟାକ'].includes(u)) return 'packs';
-    if (['quintal'].includes(u)) return 'quintal';
-    // Medicine-specific units
-    if (['liter', 'litre', 'liters', 'litres', 'l', 'লিটার', 'ଲିଟର'].includes(u)) return 'liter';
-    if (['ml', 'milliliter', 'millilitre', 'milliliters', 'millilitres', 'milli', 'মিলি', 'মিলিলিটার', 'ମିଲି'].includes(u)) return 'ml';
-    if (['bottle', 'bottles', 'বোতল', 'বোতলে', 'ବୋତଲ'].includes(u)) return 'bottles';
+    // ── kg ──
+    if ([
+        'kg', 'kilo', 'kilogram', 'kilograms', 'kilos',
+        'কেজি', 'কিলো', 'কিলোগ্রাম',           // Bengali
+        'किलो', 'किलोग्राम', 'किलोग्रॅम',        // Hindi
+        'କେଜି', 'କିଲୋ', 'କିଲୋଗ୍ରାମ'             // Odia
+    ].includes(u)) return 'kg';
+    // ── gm ──
+    if ([
+        'gm', 'gram', 'grams', 'g',
+        'গ্রাম', 'গ্রামের',                        // Bengali
+        'ग्राम',                                   // Hindi
+        'ଗ୍ରାମ'                                    // Odia
+    ].includes(u)) return 'gm';
+    // ── pieces ──
+    if ([
+        'piece', 'pieces', 'pc', 'pcs',
+        'টি', 'টা', 'পিস',                        // Bengali
+        'पीस', 'टुकड़ा',                           // Hindi
+        'ପିସ', 'ଟି'                               // Odia
+    ].includes(u)) return 'pieces';
+    // ── mound ──
+    if ([
+        'mound', 'mounds', 'mon', 'maund',
+        'মন',                                      // Bengali
+        'मन',                                      // Hindi
+        'ମଣ'                                       // Odia
+    ].includes(u)) return 'mound';
+    // ── ton ──
+    if ([
+        'ton', 'tons',
+        'টন',                                      // Bengali
+        'टन',                                      // Hindi
+        'ଟନ', 'ଟନ୍'                               // Odia
+    ].includes(u)) return 'ton';
+    // ── bags ──
+    if ([
+        'bag', 'bags',
+        'বস্তা', 'ব্যাগ',                          // Bengali
+        'बस्ता', 'बोरा', 'बैग',                    // Hindi
+        'बैस', 'बैग्स',                             // STT phonetic variants (बैस = bags, बैग्स = bags)
+        'ବସ୍ତା', 'ବ୍ୟାଗ'                           // Odia
+    ].includes(u)) return 'bags';
+    // ── packs ──
+    if ([
+        'pack', 'packs', 'packet', 'packets',
+        'প্যাক', 'প্যাকেট',                        // Bengali
+        'पैक', 'पैकेट',                            // Hindi
+        'ପ୍ୟାକ'                                    // Odia
+    ].includes(u)) return 'packs';
+    // ── quintal ──
+    if (['quintal', 'quintals', 'কুইন্টাল', 'क्विंटल'].includes(u)) return 'quintal';
+    // ── liter ──
+    if ([
+        'liter', 'litre', 'liters', 'litres', 'l',
+        'লিটার',                                   // Bengali
+        'लीटर', 'लिटर',                            // Hindi
+        'ଲିଟର'                                     // Odia
+    ].includes(u)) return 'liter';
+    // ── ml ──
+    if ([
+        'ml', 'milliliter', 'millilitre', 'milliliters', 'millilitres', 'milli',
+        'মিলি', 'মিলিলিটার',                       // Bengali
+        'मिली', 'मिलीलिटर',                        // Hindi
+        'ମିଲି'                                     // Odia
+    ].includes(u)) return 'ml';
+    // ── bottles ──
+    if ([
+        'bottle', 'bottles',
+        'বোতল', 'বোতলে',                           // Bengali
+        'बोतल',                                    // Hindi
+        'ବୋତଲ'                                     // Odia
+    ].includes(u)) return 'bottles';
     return u;
 }
 
@@ -1012,7 +1766,8 @@ function getNextMissingField(result) {
         if (!result.quantity) return 'quantity';
         if (!result.unit) return 'unit';
         if (!result.price) return 'price';
-        if (!result.mrp) return 'mrp';
+        // MRP is only collected for SELLING, not buying
+        if (actionType !== 'buying' && !result.mrp) return 'mrp';
         if (!result.district) return 'district';
         if (!result.localDistrict) return 'localDistrict';
         if (!result.policeStation) return 'policeStation';
@@ -1069,7 +1824,8 @@ async function formatFormResponse(result, user, language) {
         if (!result.quantity) missing.push('quantity');
         if (!result.unit) missing.push('unit');
         if (!result.price) missing.push('price');
-        if (!result.mrp) missing.push('mrp');
+        // MRP is only required for selling, not buying
+        if (result.actionType !== 'buying' && !result.mrp) missing.push('mrp');
         if (!result.district) missing.push('district');
         if (!result.localDistrict) missing.push('localDistrict');
         if (!result.policeStation) missing.push('policeStation');
@@ -1155,24 +1911,16 @@ async function formatFormResponse(result, user, language) {
             nextQuestion = confirmQuestion;
         } else if (isSimpleCategory(catLower)) {
             // ── Simplified sell flow: Fish / Spawn / Fingerling / Feed ──
-            // Always attempt Groq description (includes location + price data)
-            let desc = null;
-            try {
-                desc = await generateDescriptionWithGroq(result, language);
-            } catch (err) {
-                console.error('Groq description generator failed:', err.message);
-            }
-            if (!desc) {
-                // Fallback description with full location details
-                if (language === 'bn') {
-                    desc = `বিক্রয়ের জন্য উপলব্ধ: ${result.productName} (${result.category})${qtyText ? `, পরিমাণ: ${qtyText}` : ''}${priceText ? `, মূল্য: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, স্থান: ${locationText}` : ''}। আগ্রহী ক্রেতারা যোগাযোগ করুন।`;
-                } else if (language === 'hi') {
-                    desc = `बिक्री के लिए उपलब्ध: ${result.productName} (${result.category})${qtyText ? `, मात्रा: ${qtyText}` : ''}${priceText ? `, मूल्य: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, स्थान: ${locationText}` : ''}। संपर्क करें।`;
-                } else if (language === 'or') {
-                    desc = `ବିକ୍ରୟ ପାଇଁ: ${result.productName} (${result.category})${qtyText ? `, ପରିମାଣ: ${qtyText}` : ''}${priceText ? `, ମୂଲ୍ୟ: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, ସ୍ଥାନ: ${locationText}` : ''}। ଯୋଗାଯୋଗ କରନ୍ତୁ।`;
-                } else {
-                    desc = `Fresh stock for sale: ${result.productName} (${result.category})${qtyText ? `, Qty: ${qtyText}` : ''}${priceText ? `, Price: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `. Location: ${locationText}` : ''}. Contact for details.`;
-                }
+            // Deterministic description (no external AI dependency)
+            let desc;
+            if (language === 'bn') {
+                desc = `বিক্রয়ের জন্য উপলব্ধ: ${result.productName} (${result.category})${qtyText ? `, পরিমাণ: ${qtyText}` : ''}${priceText ? `, মূল্য: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, স্থান: ${locationText}` : ''}। আগ্রহী ক্রেতারা যোগাযোগ করুন।`;
+            } else if (language === 'hi') {
+                desc = `बिक्री के लिए उपलब्ध: ${result.productName} (${result.category})${qtyText ? `, मात्रा: ${qtyText}` : ''}${priceText ? `, मूल्य: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, स्थान: ${locationText}` : ''}। संपर्क करें।`;
+            } else if (language === 'or') {
+                desc = `ବିକ୍ରୟ ପାଇଁ: ${result.productName} (${result.category})${qtyText ? `, ପରିମାଣ: ${qtyText}` : ''}${priceText ? `, ମୂଲ୍ୟ: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `, ସ୍ଥାନ: ${locationText}` : ''}। ଯୋଗାଯୋଗ କରନ୍ତୁ।`;
+            } else {
+                desc = `Fresh stock for sale: ${result.productName} (${result.category})${qtyText ? `, Qty: ${qtyText}` : ''}${priceText ? `, Price: ${priceText}` : ''}${mrpText ? `, MRP: ${mrpText}` : ''}${locationText ? `. Location: ${locationText}` : ''}. Contact for details.`;
             }
             result.description = desc;
 
@@ -1194,15 +1942,9 @@ async function formatFormResponse(result, user, language) {
             }[language] || '';
 
         } else {
-            // Sell flow — generate description
-            let desc = null;
-            try {
-                desc = await generateDescriptionWithGroq(result, language);
-            } catch (err) {
-                console.error('Groq description generator failed:', err.message);
-            }
-            if (desc) {
-                result.description = desc;
+            // Sell flow — deterministic description
+            if (false) {
+                // placeholder to preserve else-if chain below
             } else if (isEquipment) {
                 if (language === 'bn') {
                     result.description = `বিক্রয়ের জন্য সরঞ্জাম: ${result.productName}${priceText ? `, মূল্য: ${priceText}` : ''}${mrpText ? `, আসল মূল্য: ${mrpText}` : ''}${locationText ? `, স্থান: ${locationText}` : ''}। আগ্রহী ক্রেতারা যোগাযোগ করুন।`;
@@ -1239,55 +1981,4 @@ async function formatFormResponse(result, user, language) {
     };
 }
 
-/**
- * Transcribe audio using Groq Speech-to-Text (Whisper Large V3)
- * Backend ONLY API key usage with domain prompt optimization
- */
-async function transcribeAudioWithGroq({ fileBuffer, originalName, mimeType, language }) {
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_STT_MODEL || 'whisper-large-v3';
-    if (!apiKey) {
-        throw new Error('Groq API Key is not configured on backend.');
-    }
-
-    if (!fileBuffer || fileBuffer.length === 0) {
-        throw new Error('Audio payload is empty.');
-    }
-
-    const groq = new Groq({ apiKey });
-
-    // Custom domain prompt for Matsyalink STT accuracy
-    const prompt = "Matsyalink fish marketplace voice transcript: Rui, Rohu, Katla, Mrigal, Tilapia, Pangasius, Magur, Singhi, Koi, Pabda, Bhetki, fish seed, fry, fingerling, fish feed, floating feed, sinking feed, fish medicine, kg, kilogram, ton, quintal, mound, piece, Malda, Harishchandrapur, Kaliachak.";
-
-    // ISO language mapping if passed (e.g., 'bn', 'hi', 'en')
-    const langMap = { bn: 'bn', hi: 'hi', en: 'en' };
-    const langCode = langMap[language] || (language && language.length === 2 ? language : undefined);
-
-    const filename = originalName || 'audio.webm';
-    const type = mimeType || 'audio/webm';
-
-    const startTime = Date.now();
-    const file = await toFile(fileBuffer, filename, { type });
-
-    const response = await groq.audio.transcriptions.create({
-        file,
-        model,
-        prompt,
-        ...(langCode ? { language: langCode } : {}),
-        response_format: 'json',
-        temperature: 0.0
-    });
-
-    const durationMs = Date.now() - startTime;
-    const text = (response?.text || '').trim();
-
-    console.log(`[Marketplace STT] durationMs=${durationMs} mimeType=${type} bytes=${fileBuffer.length} language=${langCode || 'auto'} model=${model} success=true`);
-
-    return {
-        success: true,
-        text,
-        language: langCode || response?.language || 'auto'
-    };
-}
-
-module.exports = { processAIRequest, transcribeAudioWithGroq };
+module.exports = { processAIRequest };
