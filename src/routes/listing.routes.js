@@ -50,6 +50,18 @@ router.put('/:id', auth, isVerified, authorizeRoles('seller', 'farmer', 'hatcher
     });
 }, listingController.updateListing);
 
+// @route   PATCH api/listings/:id
+// @desc    Partial update a listing
+router.patch('/:id', auth, isVerified, authorizeRoles('seller', 'farmer', 'hatchery', 'trader'), (req, res, next) => {
+    upload.array('photos', 3)(req, res, (err) => {
+        if (err) {
+            console.error('Multer/Cloudinary Error:', err);
+            return res.status(500).json({ msg: 'Image upload failed', error: err.message });
+        }
+        next();
+    });
+}, listingController.updateListing);
+
 // @route   DELETE api/listings/:id
 // @desc    Delete a listing
 router.delete('/:id', auth, authorizeRoles('seller', 'farmer', 'hatchery', 'trader'), listingController.deleteListing);

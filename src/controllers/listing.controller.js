@@ -87,11 +87,37 @@ exports.getListings = async (req, res) => {
             query.sellerId = { $in: userIds };
         }
         if (search) {
-            const searchStr = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // escape regex
-            query.$or = [
-                { productName: { $regex: searchStr, $options: 'i' } },
-                { district: { $regex: searchStr, $options: 'i' } }
+            const rawSearch = String(search).trim();
+            const searchStr = rawSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // escape regex
+            const regex = new RegExp(searchStr, 'i');
+            
+            const orConditions = [
+                { productName: regex },
+                { category: regex },
+                { description: regex },
+                { district: regex },
+                { localDistrict: regex },
+                { policeStation: regex },
             ];
+
+            const lower = rawSearch.toLowerCase();
+            if (lower.includes('seed') || lower.includes('seeds')) {
+                orConditions.push({ category: { $in: ['Fingerling', 'Spawn', 'Fish Seed', 'Seed'] } });
+            }
+            if (lower.includes('feed') || lower.includes('feeds') || lower.includes('food')) {
+                orConditions.push({ category: { $in: ['Feed', 'Fish Feed'] } });
+            }
+            if (lower.includes('medicine') || lower.includes('medicines') || lower.includes('treatment') || lower.includes('chemical')) {
+                orConditions.push({ category: { $in: ['Medicine', 'Fish Medicine'] } });
+            }
+            if (lower.includes('equipment') || lower.includes('equipments') || lower.includes('tool') || lower.includes('tools') || lower.includes('net') || lower.includes('aerator')) {
+                orConditions.push({ category: { $in: ['Equipment', 'Fish Equipment'] } });
+            }
+            if (lower.includes('fish') || lower.includes('fishes')) {
+                orConditions.push({ category: { $in: ['Fish', 'Fingerling', 'Spawn'] } });
+            }
+
+            query.$or = orConditions;
         }
 
         const pageNumber = Number.parseInt(page, 10);
@@ -191,26 +217,26 @@ exports.getMyListings = async (req, res) => {
 
 exports.updateListing = async (req, res) => {
     try {
-        const { productName, category, price, mrp, district, localDistrict, policeStation, description, phoneNumber, quantity, unit } = req.body;
+        const body = req.body || {};
         
         // Only admins cannot list
         if (req.user.role === 'admin') {
             return res.status(403).json({ msg: 'Admin cannot list products' });
         }
         
-        let updateFields = {
-            productName,
-            category,
-            price,
-            mrp: mrp !== undefined ? String(mrp) : '',
-            district,
-            localDistrict,
-            policeStation,
-            description,
-            phoneNumber,
-            quantity,
-            unit
-        };
+        let updateFields = {};
+        const allowedFields = ['productName', 'category', 'price', 'mrp', 'district', 'localDistrict', 'policeStation', 'description', 'phoneNumber', 'quantity', 'unit'];
+        for (const field of allowedFields) {
+            if (body[field] !== undefined) {
+                if (field === 'mrp') {
+                    updateFields.mrp = body.mrp !== null ? String(body.mrp) : '';
+                } else if (field === 'price') {
+                    updateFields.price = String(body.price);
+                } else {
+                    updateFields[field] = body[field];
+                }
+            }
+        }
 
         if (req.files && req.files.length > 0) {
             const photos = [];

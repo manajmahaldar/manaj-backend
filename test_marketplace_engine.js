@@ -1,6 +1,6 @@
 /**
  * test_marketplace_engine.js
- * Verify that Groq extraction, description generation, and search parsing work as expected.
+ * Verify that Gemini extraction, description generation, and search parsing work as expected.
  */
 require('dotenv/config');
 const mongoose = require('mongoose');

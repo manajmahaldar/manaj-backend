@@ -84,22 +84,7 @@ exports.getMyPosts = async (req, res) => {
 
 exports.updatePost = async (req, res) => {
     try {
-        const {
-            category,
-            fishName,
-            size,
-            feedType,
-            medicineType,
-            strength,
-            packingSize,
-            requiredQuantity,
-            buyingPrice,
-            district,
-            localDistrict,
-            policeStation,
-            phoneNumber,
-            additionalRequirement
-        } = req.body;
+        const body = req.body || {};
 
         // IDOR PREVENTION: Check ownership in the query
         let post = await BuyingPost.findOne({ _id: req.params.id, traderId: req.user.id });
@@ -107,22 +92,17 @@ exports.updatePost = async (req, res) => {
             return res.status(404).json({ msg: 'Post not found or unauthorized' });
         }
 
-        let updateFields = {
-            category,
-            fishName,
-            size: size || '',
-            feedType: feedType || '',
-            medicineType: medicineType || '',
-            strength: strength || '',
-            packingSize: packingSize || '',
-            requiredQuantity,
-            buyingPrice,
-            district,
-            localDistrict: localDistrict || '',
-            policeStation: policeStation || '',
-            phoneNumber,
-            additionalRequirement: additionalRequirement || ''
-        };
+        let updateFields = {};
+        const allowedFields = [
+            'category', 'fishName', 'size', 'feedType', 'medicineType',
+            'strength', 'packingSize', 'requiredQuantity', 'buyingPrice',
+            'district', 'localDistrict', 'policeStation', 'phoneNumber', 'additionalRequirement'
+        ];
+        for (const field of allowedFields) {
+            if (body[field] !== undefined) {
+                updateFields[field] = body[field];
+            }
+        }
 
         if (req.files && req.files.length > 0) {
             updateFields.photos = await Promise.all(
@@ -169,11 +149,37 @@ exports.getAllPosts = async (req, res) => {
         if (category) query.category = String(category).toLowerCase();
         if (district) query.district = String(district);
         if (search) {
-            const searchStr = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // escape regex
-            query.$or = [
-                { fishName: { $regex: searchStr, $options: 'i' } },
-                { district: { $regex: searchStr, $options: 'i' } }
+            const rawSearch = String(search).trim();
+            const searchStr = rawSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // escape regex
+            const regex = new RegExp(searchStr, 'i');
+
+            const orConditions = [
+                { fishName: regex },
+                { category: regex },
+                { description: regex },
+                { district: regex },
+                { localDistrict: regex },
+                { policeStation: regex },
             ];
+
+            const lower = rawSearch.toLowerCase();
+            if (lower.includes('seed') || lower.includes('seeds')) {
+                orConditions.push({ category: { $in: ['fingerling', 'spawn', 'seed', 'fish seed'] } });
+            }
+            if (lower.includes('feed') || lower.includes('feeds') || lower.includes('food')) {
+                orConditions.push({ category: { $in: ['feed', 'fish feed'] } });
+            }
+            if (lower.includes('medicine') || lower.includes('medicines') || lower.includes('treatment') || lower.includes('chemical')) {
+                orConditions.push({ category: { $in: ['medicine', 'fish medicine'] } });
+            }
+            if (lower.includes('equipment') || lower.includes('equipments') || lower.includes('tool') || lower.includes('tools') || lower.includes('net') || lower.includes('aerator')) {
+                orConditions.push({ category: { $in: ['equipment', 'fish equipment'] } });
+            }
+            if (lower.includes('fish') || lower.includes('fishes')) {
+                orConditions.push({ category: { $in: ['fish', 'fingerling', 'spawn'] } });
+            }
+
+            query.$or = orConditions;
         }
 
         const pageNumber = Number.parseInt(page, 10);

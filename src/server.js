@@ -16,6 +16,10 @@ const server = app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
 });
 
+// Initialize Gemini Live WebSocket Server (/ws/gemini-live)
+const { initGeminiLiveWS } = require('./ws/geminiLiveWs');
+initGeminiLiveWS(server);
+
 // Configure HTTP Keep-Alive for better performance
 server.keepAliveTimeout = 65000; // 65s (longer than typical ELB/Nginx timeout)
 server.headersTimeout = 66000; // 66s (keepAliveTimeout + 1s)

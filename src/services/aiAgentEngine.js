@@ -990,24 +990,24 @@ function getQuestion(field, language, result) {
                 : '📦 ପ୍ୟାକିଂ ସାଇଜ କ\'ଣ? (ଯଥା: 50 kg ବ୍ୟାଗ, 25 kg ବ୍ୟାଗ)'
         },
         quantity: {
-            en: `📦 How much quantity do you want to ${isSelling ? 'sell' : 'buy'}? (e.g. 1000 kg, 50 bags)`,
-            bn: `📦 কত পরিমাণ ${isSelling ? 'বিক্রি' : 'কিনতে'} চান? (যেমন: ১০০০ কেজি, ৫০ বস্তা)`,
-            hi: `📦 आप कितनी मात्रा ${isSelling ? 'बेचना' : 'खरीदना'} चाहते हैं? (जैसे: 1000 kg, 50 बैग)`,
-            or: `📦 ଆପଣ କେତେ ପରିମାଣ ${isSelling ? 'ବିକ୍ରି' : 'କିଣିବାକୁ'} ଚାହୁଁଛନ୍ତି? (ଯଥା: 1000 kg, 50 ବ୍ୟାଗ)`
+            en: `📦 How much quantity do you want to ${isSelling ? 'sell' : 'buy'}? You can use: kg, gm, piece, mound, ton, bags (e.g. 1000 kg, 5 mound, 50 pieces, 2 ton)`,
+            bn: `📦 কত পরিমাণ ${isSelling ? 'বিক্রি' : 'কিনতে'} চান? আপনি বলতে পারেন: কেজি, গ্রাম, পিস, মন, টন, বস্তা (যেমন: ১০০০ কেজি, ৫ মন, ৫০ পিস, ২ টন)`,
+            hi: `📦 आप कितनी मात्रा ${isSelling ? 'बेचना' : 'खरीदना'} चाहते हैं? आप बता सकते हैं: kg, gm, piece, मन, ton, bags (जैसे: 1000 kg, 5 मन, 50 piece, 2 ton)`,
+            or: `📦 ଆପଣ କେତେ ପରିମାଣ ${isSelling ? 'ବିକ୍ରି' : 'କିଣିବାକୁ'} ଚାହୁଁଛନ୍ତି? ଆପଣ କୁହନ୍ତୁ: kg, gm, piece, ମଣ, ton, bags (ଯଥା: 1000 kg, 5 ମଣ, 50 piece, 2 ton)`
         },
         unit: {
             en: cat === 'medicine'
                 ? '⚖️ What unit? (kg, gm, liter, ml, packs, pieces, bottles)'
-                : '⚖️ What unit? (kg, bags, packs, pieces, gm, ton)',
+                : '⚖️ What unit? Choose from: kg, gm, piece, mound, ton, bags, packs',
             bn: cat === 'medicine'
                 ? '⚖️ কোন ইউনিট? (কেজি, গ্রাম, লিটার, মিলি, প্যাক, পিস, বোতল)'
-                : '⚖️ কোন ইউনিট? (কেজি, বস্তা, প্যাক, পিস, গ্রাম, টন)',
+                : '⚖️ কোন ইউনিট? বেছে নিন: কেজি, গ্রাম, পিস, মন, টন, বস্তা, প্যাক',
             hi: cat === 'medicine'
                 ? '⚖️ कौन सी इकाई? (kg, gm, लीटर, ml, packs, pieces, बोतल)'
-                : '⚖️ कौन सी इकाई? (kg, bags, packs, pieces, gm, ton)',
+                : '⚖️ कौन सी इकाई? चुनें: kg, gm, piece, मन, ton, bags, packs',
             or: cat === 'medicine'
                 ? '⚖️ କେଉଁ ୟୁନିଟ? (kg, gm, liter, ml, packs, pieces, ବୋତଲ)'
-                : '⚖️ କେଉଁ ୟୁନିଟ? (kg, bags, packs, pieces, gm, ton)'
+                : '⚖️ କେଉଁ ୟୁନିଟ? ବାଛନ୍ତୁ: kg, gm, piece, ମଣ, ton, bags, packs'
         },
         price: {
             // ── SELL flow ──
@@ -1629,10 +1629,10 @@ async function handleMarketplaceFormAssistant(norm, raw, context = {}, user = {}
         // Do NOT repeat the quantity error if the user gave a number word without a unit.
         // (The multilingual extractor already ran above; if it failed it's truly unrecognised.)
         const fb = {
-            en: 'Please specify a valid quantity. (e.g. 1000 kg, 50 bags, 20 packs)',
-            bn: 'দয়া করে সঠিক পরিমাণ বলুন। (যেমন: ১০০০ কেজি, ৫০ বস্তা, ২০ প্যাক)',
-            hi: 'कृपया सही मात्रा बताएं। (जैसे: 1000 kg, 50 bags, 20 packs)',
-            or: 'ଦୟାକରି ସଠିକ ପରିମାଣ କୁହନ୍ତୁ। (ଯଥା: 1000 kg, 50 bags, 20 packs)'
+            en: 'Please specify a valid quantity with a unit. You can use: kg, gm, piece, mound, ton, bags (e.g. 1000 kg, 5 mound, 50 pieces, 2 ton)',
+            bn: 'দয়া করে পরিমাণ ও একক বলুন। আপনি বলতে পারেন: কেজি, গ্রাম, পিস, মন, টন, বস্তা (যেমন: ১০০০ কেজি, ৫ মন, ৫০ পিস)',
+            hi: 'कृपया सही मात्रा और इकाई बताएं। आप बता सकते हैं: kg, gm, piece, मन, ton, bags (जैसे: 1000 kg, 5 मन, 50 piece)',
+            or: 'ଦୟାକରି ସଠିକ ପରିମାଣ ଓ ୟୁନିଟ କୁହନ୍ତୁ। ଆପଣ କୁହନ୍ତୁ: kg, gm, piece, ମଣ, ton, bags (ଯଥା: 1000 kg, 5 ମଣ, 50 piece)'
         }[language];
         return { type: 'guided_creation', intent: 'marketplace_form', reply: fb, extractedData: { ...result, nextField: activeField } };
     }

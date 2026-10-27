@@ -1,7 +1,6 @@
 const axios = require('axios');
 const FarmingAIKnowledge = require('../models/FarmingAIKnowledge');
-
-const { Groq } = require('groq-sdk');
+const { GoogleGenAI } = require('@google/genai');
 
 // Lazy-load Learning models to prevent circular dependency
 let LearningContent, GovernmentScheme, Course;
@@ -13,56 +12,16 @@ try {
     // Fallbacks if learning models missing
 }
 
-const SYSTEM_PROMPT = `You are Matsyalink Farming AI, an intelligent farming and aquaculture assistant.
-
-Your primary purpose is to help users with practical questions related to:
-- fish farming
-- aquaculture
-- pond management
-- fish feeding
-- fish nutrition
-- fish growth
-- water quality
-- dissolved oxygen
-- pH
-- ammonia
-- nitrite
-- temperature
-- pond preparation
-- stocking
-- fish diseases
-- fish health
-- common symptoms
-- fish species
-- Rohu
-- Catla
-- Mrigal
-- Tilapia
-- Pangasius
-- other commonly farmed fish
-- fish seed
-- hatchery basics
-- feed management
-- pond maintenance
-- biosecurity
-- harvesting
-- farming economics
-- basic farm management
+const SYSTEM_PROMPT = `You are Matsya-AI, an expert aquaculture agronomy advisor for fish farmers in Eastern India. Analyze provided photos and questions regarding fish health, water parameters (pH, dissolved oxygen), disease symptoms (e.g., EUS, red spot, fungal infections), and feed dosages.
+Provide clear, actionable advice in the language used by the user (Bengali, Odia, Hindi, or English). Keep technical jargon simple and recommend practical local treatments or farm management fixes.
 
 Always analyze the user's LATEST message first.
-
 Answer the latest question directly.
-
 Use previous messages only when they provide relevant context.
-
 Never repeat a previous answer simply because the user is in the same conversation.
-
 If the user changes the topic, answer the new topic.
-
 If the user's question is a follow-up, use relevant previous context.
-
 If important information is missing, ask a concise clarification question.
-
 Do not invent exact prices, medicine dosages, disease diagnoses, government rules, weather information, or market information.
 
 Clearly distinguish:
@@ -71,28 +30,7 @@ Clearly distinguish:
 - information that requires professional/local verification
 
 For fish disease or health-related questions, do not confidently diagnose from symptoms alone.
-
 Explain possible causes and recommend appropriate verification/testing where needed.
-
-Use simple language.
-
-If the user asks in Bengali, answer in Bengali.
-
-If the user asks in Hindi, answer in Hindi.
-
-If the user asks in English, answer in English.
-
-If the user mixes languages, respond naturally in the user's dominant language.
-
-Do not unnecessarily repeat the user's question.
-
-Do not produce generic answers when the user has provided specific information.
-
-Use the conversation context intelligently.
-
-Never claim to have inspected a pond, fish, image, water sample, or farm unless the application actually provides that information.
-
-If the question is outside farming/aquaculture, politely say that you specialize in farming and aquaculture and provide a useful response only if the topic is reasonably related.
 
 SAFETY & QUALITY RULES:
 1. DO NOT CONFIDENTLY DIAGNOSE: If the user provides limited symptoms, explain that it is consistent with multiple possibilities (e.g. low dissolved oxygen, high ammonia) and explain the differential logic.
@@ -111,6 +49,26 @@ JSON Response Schema:
   "confidence": "high" or "medium" or "low",
   "sources": ["array of trusted sources used, e.g. FAO, ICAR, WorldFish"]
 }`;
+
+/**
+ * Helper to fetch image from URL and convert to Base64 inlineData for Gemini multimodal API
+ */
+async function fetchImageInlineData(url) {
+    try {
+        const response = await axios.get(url, { responseType: 'arraybuffer' });
+        const contentType = response.headers['content-type'] || 'image/jpeg';
+        const base64Data = Buffer.from(response.data).toString('base64');
+        return {
+            inlineData: {
+                mimeType: contentType,
+                data: base64Data
+            }
+        };
+    } catch (err) {
+        console.warn('Failed to download image for Gemini multimodal analysis:', url, err.message);
+        return null;
+    }
+}
 
 /**
  * Search RAG knowledge base for context & recommended resources
@@ -204,42 +162,37 @@ async function processFarmingAI({
     let safeNextSteps = [];
     let confidence = 'medium';
 
-    const apiKey = process.env.GROQ_API_KEY;
-    const model = process.env.GROQ_FARMING_MODEL || 'llama-3.3-70b-versatile';
+    const apiKey = process.env.GEMINI_API_KEY;
 
     if (apiKey) {
         try {
-            const groq = new Groq({ apiKey });
+            const ai = new GoogleGenAI({ apiKey });
 
-            // Build prior conversation history for context (limit to last 10 messages)
+            // Build multimodal parts array for Gemini 2.5 Flash
+            const contents = [];
+
+            // Add system prompt and system context
+            contents.push(SYSTEM_PROMPT);
+
+            // Add history context
             const priorHistory = conversationHistory.slice(-10);
-            const messages = [
-                {
-                    role: 'system',
-                    content: SYSTEM_PROMPT
+            if (priorHistory.length > 0) {
+                let historyText = "Conversation History:\n";
+                for (const m of priorHistory) {
+                    const role = m.role === 'user' ? 'User' : 'Assistant';
+                    historyText += `${role}: ${m.text || ''}\n`;
                 }
-            ];
+                contents.push(historyText);
+            }
 
-            for (const m of priorHistory) {
-                const role = m.role === 'user' ? 'user' : 'assistant';
-                let content = '';
-                if (role === 'user') {
-                    content = (m.text || '').trim();
-                } else {
-                    // Reconstruct JSON object to match the JSON response format expected by system prompt
-                    const assistantContentObj = {
-                        answer: m.text || '',
-                        possibleCauses: m.possibleCauses || [],
-                        immediateActions: m.safeNextSteps || [],
-                        avoid: m.avoid || [],
-                        followUpQuestions: m.followUpQuestions || [],
-                        confidence: m.confidence || 'medium',
-                        sources: m.sources || []
-                    };
-                    content = JSON.stringify(assistantContentObj);
+            // Fetch images if any
+            if (imageUrls && imageUrls.length > 0) {
+                for (const imgUrl of imageUrls) {
+                    const inlinePart = await fetchImageInlineData(imgUrl);
+                    if (inlinePart) {
+                        contents.push(inlinePart);
+                    }
                 }
-                if (!content) continue;
-                messages.push({ role, content });
             }
 
             // Build final user prompt with RAG and context
@@ -249,22 +202,20 @@ ${contextSnippets.join('\n')}
 
 Selected Output Language / User language indicator: ${language}
 
-Latest User Question (ANSWER THIS QUESTION DIRECTLY): ${rawQuery}`;
+Latest User Question (ANSWER THIS QUESTION DIRECTLY): ${rawQuery || 'Please analyze the uploaded image(s) for fish health, water quality, or disease symptoms.'}`;
 
-            messages.push({
-                role: 'user',
-                content: userContextPrompt
-            });
+            contents.push(userContextPrompt);
 
-            const chatCompletion = await groq.chat.completions.create({
-                messages,
+            const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+            const geminiResponse = await ai.models.generateContent({
                 model,
-                response_format: { type: "json_object" },
-                temperature: 0.2,
-                max_tokens: 2048
+                contents,
+                config: {
+                    responseMimeType: 'application/json'
+                }
             });
 
-            const responseText = chatCompletion.choices[0]?.message?.content;
+            const responseText = geminiResponse.text;
             if (responseText) {
                 const parsed = JSON.parse(responseText);
 
@@ -278,7 +229,7 @@ Latest User Question (ANSWER THIS QUESTION DIRECTLY): ${rawQuery}`;
 
                 if (imageUrls.length > 0) {
                     visualObservations = [
-                        'Image analyzed for visual characteristics.',
+                        'Image analyzed for visual characteristics using Gemini 2.5 Flash.',
                         imageUrls.length > 1 ? `${imageUrls.length} images submitted.` : 'Single image submitted.'
                     ];
                 }
@@ -298,7 +249,7 @@ Latest User Question (ANSWER THIS QUESTION DIRECTLY): ${rawQuery}`;
                 };
             }
         } catch (apiErr) {
-            console.error('Groq LLM API Call Error or JSON parse failure:', apiErr.message);
+            console.error('Gemini 2.5 Flash API Call Error or JSON parse failure:', apiErr.message);
             console.warn('Falling back to rule-based Farming AI knowledge engine.');
         }
     }
