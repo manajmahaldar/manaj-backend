@@ -60,7 +60,7 @@ exports.createPost = async (req, res) => {
             isFlagged: fraudResult.isFlagged,
             fraudReason: fraudResult.reason,
             fraudScore: fraudResult.fraudScore,
-            status: fraudResult.isFlagged ? 'pending' : 'approved'
+            status: 'approved' // Live immediately; fraud flag kept for admin review
         });
 
         await newPost.save();

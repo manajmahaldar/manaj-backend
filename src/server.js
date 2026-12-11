@@ -1,4 +1,10 @@
 require('dotenv').config();
+
+// Refuse to start without a JWT secret: tokens signed with a guessable key can be forged.
+if (!process.env.JWT_SECRET) {
+    console.error('FATAL: JWT_SECRET is not set. Add it to manaj-backend/.env (a long random string) and restart.');
+    process.exit(1);
+}
 const app = require('./app');
 const connectDB = require('./config/db');
 const mongoose = require('mongoose');

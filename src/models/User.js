@@ -13,7 +13,8 @@ const userSchema = new mongoose.Schema({
     phone:    { type: String, unique: true, sparse: true, trim: true },
     password: {
         type: String,
-        required: function () { return !this.googleId; },
+        // Not needed for Google or phone-OTP accounts
+        required: function () { return !this.googleId && !this.phone; },
         select: false   // never returned in queries unless explicitly requested
     },
     district: { type: String, required: function () { return !this.googleId; } },

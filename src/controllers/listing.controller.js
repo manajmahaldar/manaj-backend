@@ -55,7 +55,7 @@ exports.createListing = async (req, res) => {
             phoneNumber: phoneNumber || req.user.phone || 'Not provided',
             quantity: quantity || '1',
             unit: unit || 'kg',
-            status: 'pending', // All listings need review
+            status: 'approved', // Live immediately; admin can reject or delete later
             isFlagged: fraudResult.isFlagged,
             fraudReason: fraudResult.reason,
             fraudScore: fraudResult.fraudScore

@@ -10,17 +10,20 @@ const rateLimit    = require('express-rate-limit');
 const compression  = require('compression');
 const app          = express();
 
-// Initialize Sentry FIRST before any other middleware
-Sentry.init({
-  dsn: process.env.SENTRY_DSN || "https://examplePublicKey@o0.ingest.sentry.io/0",
-  integrations: [
-    Sentry.httpIntegration(),
-    Sentry.expressIntegration(),
-    nodeProfilingIntegration(),
-  ],
-  tracesSampleRate: 1.0,
-  profilesSampleRate: 1.0,
-});
+// Initialize Sentry FIRST, and only when a real DSN is configured
+const sentryEnabled = Boolean(process.env.SENTRY_DSN);
+if (sentryEnabled) {
+  Sentry.init({
+    dsn: process.env.SENTRY_DSN,
+    integrations: [
+      Sentry.httpIntegration(),
+      Sentry.expressIntegration(),
+      nodeProfilingIntegration(),
+    ],
+    tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0.1),
+    profilesSampleRate: Number(process.env.SENTRY_PROFILES_SAMPLE_RATE || 0.1),
+  });
+}
 
 // Configure Prometheus Metrics Collection
 const collectDefaultMetrics = client.collectDefaultMetrics;
@@ -40,20 +43,20 @@ const getRedisStore = (prefix) => {
     return undefined; // fallback to memory
 };
 
-// General API limiter: Increased for dev/testing
+// General API limiter: 300 requests per minute per IP (override with RATE_LIMIT_API_MAX)
 const apiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
-  max: 1000,
+  max: Number(process.env.RATE_LIMIT_API_MAX) || 300,
   store: getRedisStore('rl:api:'),
   standardHeaders: true,
   legacyHeaders: false,
   message: { msg: 'Too many requests. Please try again in a minute.' },
 });
 
-// Strict limiter for auth routes: Increased for dev/testing
+// Auth routes: 30 requests per minute per IP (override with RATE_LIMIT_AUTH_MAX)
 const authLimiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
-  max: 500,
+  max: Number(process.env.RATE_LIMIT_AUTH_MAX) || 30,
   store: getRedisStore('rl:global_auth:'),
   standardHeaders: true,
   legacyHeaders: false,
@@ -156,9 +159,28 @@ const sanitizeObj = (obj) => {
   return obj;
 };
 
+// Query strings: only strip NoSQL operators (no HTML escaping, so search text stays intact).
+// Express 5 exposes req.query as a getter, so we replace it with a sanitized copy.
+const stripOperators = (val) => {
+  if (Array.isArray(val)) return val.map(stripOperators);
+  if (!val || typeof val !== 'object') return val;
+  const clean = {};
+  for (const [key, inner] of Object.entries(val)) {
+    if (key.startsWith('$') || key.includes('.')) continue;
+    clean[key] = stripOperators(inner);
+  }
+  return clean;
+};
+
 app.use((req, _res, next) => {
   if (req.body) sanitizeObj(req.body);
   if (req.params) sanitizeObj(req.params);
+  Object.defineProperty(req, 'query', {
+    value: stripOperators({ ...req.query }),
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
   next();
 });
 
@@ -216,8 +238,12 @@ app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// Expose a route for Prometheus to scrape
-app.get('/metrics', async (_req, res) => {
+// Prometheus metrics: hidden (404) unless METRICS_TOKEN is set and sent as a Bearer token
+app.get('/metrics', async (req, res) => {
+  const token = process.env.METRICS_TOKEN;
+  if (!token || req.get('authorization') !== `Bearer ${token}`) {
+    return res.status(404).json({ msg: 'Not found' });
+  }
   res.set('Content-Type', client.register.contentType);
   res.end(await client.register.metrics());
 });
@@ -227,13 +253,8 @@ app.get('/', (_req, res) => {
   res.send('Fish Marketplace API is running...');
 });
 
-// Optional fake error route to test Sentry
-app.get('/debug-sentry', function mainHandler(_req, _res) {
-  throw new Error('My first Sentry error!');
-});
-
 // Sentry error handler must be before any other error middleware and after all controllers
-Sentry.setupExpressErrorHandler(app);
+if (sentryEnabled) Sentry.setupExpressErrorHandler(app);
 
 const logger = require('./utils/logger');
 

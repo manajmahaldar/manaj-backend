@@ -24,7 +24,7 @@ const MAX_REFRESH_TOKENS_PER_USER = 5; // prevent unbounded growth
 const signAccessToken = (user) =>
     jwt.sign(
         { id: user._id, role: user.role, iat: Math.floor(Date.now() / 1000) },
-        process.env.JWT_SECRET || 'secretkey',
+        process.env.JWT_SECRET,
         { expiresIn: ACCESS_TOKEN_EXPIRY }
     );
 
@@ -196,44 +196,50 @@ exports.register = async (req, res) => {
     }
 };
 
-// ── Mock OTP Flow ─────────────────────────────────────────────────────────────
-const { client: redisClient } = require('../config/redisClient');
+// ── Phone OTP ─────────────────────────────────────────────────────────────────
+const otpService = require('../services/otp.service');
+
+const OTP_UNAVAILABLE = { msg: 'OTP service not configured' };
+const isValidMobile = (phone) => /^[6-9]\d{9}$/.test(phone || '');
 
 exports.sendOtp = async (req, res) => {
-    const { mobile } = req.body;
-    if (!mobile) return res.status(400).json({ msg: 'Mobile number is required' });
-    
-    const otp = '1234'; // Mock OTP
+    if (!otpService.isAvailable()) return res.status(503).json(OTP_UNAVAILABLE);
+
+    const phone = normalizePhone(String(req.body?.mobile || ''));
+    if (!isValidMobile(phone)) return res.status(400).json({ msg: 'Enter a valid 10-digit mobile number' });
+
     try {
-        if (redisClient && redisClient.isReady) {
-            await redisClient.setEx(`otp:${mobile}`, 300, otp); // 5 mins TTL
-        }
+        await otpService.sendOtp(phone);
+        return res.status(200).json({ msg: 'OTP sent successfully' });
     } catch (err) {
-        console.error('Redis OTP Error:', err);
+        logger.error('Send OTP error', { error: err.message });
+        return res.status(500).json({ msg: 'Could not send OTP. Please try again.' });
     }
-    
-    // In a real app, integrate SMS gateway (Twilio, MSG91, AWS SNS, etc.)
-    logger.info(`[Mock OTP] Sent OTP '1234' to ${mobile}`);
-    return res.status(200).json({ msg: 'OTP sent successfully' });
 };
 
 exports.verifyOtp = async (req, res) => {
-    const { mobile, otp } = req.body;
+    if (!otpService.isAvailable()) return res.status(503).json(OTP_UNAVAILABLE);
+
+    const mobile = String(req.body?.mobile || '');
+    const otp = String(req.body?.otp || '').trim();
     if (!mobile || !otp) return res.status(400).json({ msg: 'Mobile and OTP are required' });
 
-    let isValid = false;
+    const phoneForCheck = normalizePhone(mobile);
+    if (!isValidMobile(phoneForCheck)) return res.status(400).json({ msg: 'Enter a valid 10-digit mobile number' });
+
     try {
-        if (redisClient && redisClient.isReady) {
-            const cachedOtp = await redisClient.get(`otp:${mobile}`);
-            if (cachedOtp === otp) isValid = true;
+        const result = await otpService.verifyOtp(phoneForCheck, otp);
+        if (!result.ok) {
+            const msg = result.reason === 'expired'
+                ? 'OTP expired. Please request a new one.'
+                : result.reason === 'too_many_attempts'
+                    ? 'Too many wrong attempts. Please request a new OTP.'
+                    : 'Invalid OTP';
+            return res.status(400).json({ msg });
         }
     } catch (err) {
-        console.error('Redis OTP Error:', err);
-    }
-
-    // Fallback to mock verification if Redis fails or for hardcoded test
-    if (!isValid && otp !== '1234') {
-        return res.status(400).json({ msg: 'Invalid OTP' });
+        logger.error('Verify OTP error', { error: err.message });
+        return res.status(500).json({ msg: 'Server error' });
     }
 
     try {

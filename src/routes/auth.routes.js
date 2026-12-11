@@ -1,6 +1,6 @@
 const express    = require('express');
 const router     = express.Router();
-const rateLimit  = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const RedisStore = require('rate-limit-redis').default;
 const { client: redisClient, isConnected } = require('../config/redisClient');
 const { body }   = require('express-validator');
@@ -21,17 +21,28 @@ const getRedisStore = (prefix) => {
     return undefined; // fallback to memory
 };
 
-// Increased: 100 attempts per 1 min per IP for login / register
+// 20 attempts per minute per IP for login / register
 const strictAuthLimiter = rateLimit({
     windowMs:       1 * 60 * 1000,
-    max:            100,
+    max:            20,
     store:          getRedisStore('rl:auth:'),
     standardHeaders: true,
     legacyHeaders:  false,
     message: { msg: 'Too many attempts. Please try again in 1 minute.' }
 });
 
-// Increased: 50 per 1 min for password-related flows
+// OTP: 5 requests per minute per IP + phone number
+const otpLimiter = rateLimit({
+    windowMs:       1 * 60 * 1000,
+    max:            5,
+    store:          getRedisStore('rl:otp:'),
+    keyGenerator:   (req) => `${ipKeyGenerator(req.ip)}:${String(req.body?.mobile || '').replace(/\D/g, '').slice(-10)}`,
+    standardHeaders: true,
+    legacyHeaders:  false,
+    message: { msg: 'Too many OTP attempts. Please try again in 1 minute.' }
+});
+
+// 50 per 1 min for password-related flows
 const passwordLimiter = rateLimit({
     windowMs:       1 * 60 * 1000,
     max:            50,
@@ -75,12 +86,12 @@ router.post(
 // @route   POST /api/auth/send-otp
 // @desc    Send OTP to mobile (Mock)
 // @access  Public
-router.post('/send-otp', strictAuthLimiter, authCtrl.sendOtp);
+router.post('/send-otp', otpLimiter, authCtrl.sendOtp);
 
 // @route   POST /api/auth/verify-otp
 // @desc    Verify OTP and login/register
 // @access  Public
-router.post('/verify-otp', strictAuthLimiter, authCtrl.verifyOtp);
+router.post('/verify-otp', otpLimiter, authCtrl.verifyOtp);
 
 // @route   POST /api/auth/login
 // @desc    Login with phone/email + password

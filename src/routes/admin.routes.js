@@ -384,8 +384,13 @@ router.put('/users/:id/unflag', auth, admin, async (req, res) => {
 // @desc    Get all pending listings and buying posts (Admin only)
 router.get('/pending-listings', auth, admin, async (req, res) => {
     try {
-        const listings = await Listing.find({ status: 'pending' }).sort({ createdAt: -1 }).lean();
-        const posts = await BuyingPost.find({ status: 'pending' }).sort({ createdAt: -1 }).lean();
+        // Posts go live immediately, so this queue shows anything still pending plus
+        // live posts that fraud detection flagged, for the admin to reject or delete.
+        const reviewQuery = { $or: [{ status: 'pending' }, { status: 'approved', isFlagged: true }] };
+        const [listings, posts] = await Promise.all([
+            Listing.find(reviewQuery).sort({ createdAt: -1 }).lean(),
+            BuyingPost.find(reviewQuery).sort({ createdAt: -1 }).lean()
+        ]);
         
         // Combine and add type indicator for frontend
         const combined = [
@@ -445,6 +450,32 @@ router.put('/posts/:id/reject', auth, admin, async (req, res) => {
         const post = await BuyingPost.findByIdAndUpdate(req.params.id, { status: 'rejected', rejectionReason: reason || '' }, { new: true });
         clearCache('/api/posts');
         res.json(post);
+    } catch (err) {
+        res.status(500).send('Server error');
+    }
+});
+
+// @route   DELETE api/admin/listings/:id
+// @desc    Remove any listing (Admin only)
+router.delete('/listings/:id', auth, admin, async (req, res) => {
+    try {
+        const listing = await Listing.findByIdAndDelete(req.params.id);
+        if (!listing) return res.status(404).json({ msg: 'Listing not found' });
+        clearCache('/api/listings');
+        res.json({ msg: 'Listing removed' });
+    } catch (err) {
+        res.status(500).send('Server error');
+    }
+});
+
+// @route   DELETE api/admin/posts/:id
+// @desc    Remove any buying post (Admin only)
+router.delete('/posts/:id', auth, admin, async (req, res) => {
+    try {
+        const post = await BuyingPost.findByIdAndDelete(req.params.id);
+        if (!post) return res.status(404).json({ msg: 'Post not found' });
+        clearCache('/api/posts');
+        res.json({ msg: 'Post removed' });
     } catch (err) {
         res.status(500).send('Server error');
     }
