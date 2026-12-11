@@ -7,7 +7,8 @@ const refreshTokenSchema = new mongoose.Schema({
 }, { _id: false });
 
 const userSchema = new mongoose.Schema({
-    name:     { type: String, required: true, trim: true },
+    // Phone-OTP users add their name in the onboarding step after login
+    name:     { type: String, required: function () { return !this.phone; }, trim: true, default: '' },
     email:    { type: String, unique: true, sparse: true, lowercase: true, trim: true },
     googleId: { type: String, unique: true, sparse: true },
     phone:    { type: String, unique: true, sparse: true, trim: true },
@@ -17,12 +18,21 @@ const userSchema = new mongoose.Schema({
         required: function () { return !this.googleId && !this.phone; },
         select: false   // never returned in queries unless explicitly requested
     },
-    district: { type: String, required: function () { return !this.googleId; } },
-    localDistrict: { type: String, default: '' },
+    district: { type: String, required: function () { return !this.googleId && !this.phone; }, default: '' }, // state
+    localDistrict: { type: String, default: '' }, // district
+    // Optional GPS position from onboarding, GeoJSON [lng, lat]
+    location: {
+        type: new mongoose.Schema({
+            type:        { type: String, enum: ['Point'], required: true },
+            coordinates: { type: [Number], required: true }
+        }, { _id: false }),
+        default: undefined
+    },
     policeStation: { type: String, default: '' },
     role: {
         type: String,
-        enum: ['farmer', 'seller', 'trader', 'hatchery', 'admin', 'delivery_partner'],
+        // 'user' = one account that can both buy and sell (phone OTP sign-ups)
+        enum: ['user', 'farmer', 'seller', 'trader', 'hatchery', 'admin', 'delivery_partner'],
         default: 'farmer'
     },
 
@@ -77,11 +87,17 @@ userSchema.index({ district: 1, localDistrict: 1, policeStation: 1 }); // locati
 userSchema.index({ createdAt: -1 }); // date sorting
 userSchema.index({ verifiedStatus: 1, accountStatus: 1 }); // verification filtering
 userSchema.index({ name: 'text', phone: 'text' }); // text search
+userSchema.index({ location: '2dsphere' }); // nearby search (only users with a location are indexed)
 
 // ── Virtual: isLocked ─────────────────────────────────────────────────────────
 userSchema.virtual('isLocked').get(function () {
     return !!(this.lockUntil && this.lockUntil > Date.now());
 });
+
+// ── Instance: has the user finished onboarding (name, state, district)? ──────
+userSchema.methods.isProfileComplete = function () {
+    return Boolean(this.name && this.name.trim() && this.district && this.localDistrict);
+};
 
 // ── toJSON: strip sensitive fields ────────────────────────────────────────────
 userSchema.set('toJSON', {

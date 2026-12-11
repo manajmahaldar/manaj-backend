@@ -22,6 +22,8 @@ const isProduction    = () => process.env.NODE_ENV === 'production';
 const providerReady   = () => false; // set to true once an SMS provider is wired into deliver()
 const isAvailable     = () => providerReady() || !isProduction();
 const devCode         = () => process.env.DEV_OTP_CODE || '1234';
+const OTP_LENGTH      = 4; // length of codes from the SMS provider (keep in step with sendOtp)
+const otpLength       = () => (providerReady() ? OTP_LENGTH : devCode().length);
 
 const hash = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 const key  = (phone) => `otp:${phone}`;
@@ -107,4 +109,4 @@ const verifyOtp = async (phone, code) => {
     return { ok: false, reason: 'invalid' };
 };
 
-module.exports = { isAvailable, sendOtp, verifyOtp };
+module.exports = { isAvailable, otpLength, sendOtp, verifyOtp };

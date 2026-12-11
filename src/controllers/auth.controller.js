@@ -210,7 +210,7 @@ exports.sendOtp = async (req, res) => {
 
     try {
         await otpService.sendOtp(phone);
-        return res.status(200).json({ msg: 'OTP sent successfully' });
+        return res.status(200).json({ msg: 'OTP sent successfully', otpLength: otpService.otpLength() });
     } catch (err) {
         logger.error('Send OTP error', { error: err.message });
         return res.status(500).json({ msg: 'Could not send OTP. Please try again.' });
@@ -246,14 +246,15 @@ exports.verifyOtp = async (req, res) => {
         const normalizedPhone = normalizePhone(mobile);
         let user = await User.findOne({ phone: normalizedPhone }).select('+refreshTokens');
 
-        if (!user) {
-            // Auto-register mock user for seamless login
+        const isNewUser = !user;
+        if (isNewUser) {
+            // First login with this number: create the account. Name and location
+            // are added in the onboarding step; no document verification needed.
             user = new User({
-                name: 'Guest ' + normalizedPhone,
                 phone: normalizedPhone,
-                district: 'Unknown',
-                role: 'farmer',
-                accountStatus: 'active'
+                role: 'user',
+                accountStatus: 'active',
+                registrationIp: req.ip || ''
             });
             await user.save();
             await AuditLog.record({ userId: user._id, action: 'register', req, meta: { provider: 'otp' } });
@@ -279,6 +280,8 @@ exports.verifyOtp = async (req, res) => {
         setCookieOptions(res, raw);
         return res.json({
             token: accessToken,
+            isNewUser,
+            profileComplete: user.isProfileComplete(),
             user: {
                 id:            user._id,
                 name:          user.name,
@@ -289,7 +292,8 @@ exports.verifyOtp = async (req, res) => {
                 localDistrict: user.localDistrict,
                 policeStation: user.policeStation,
                 accountStatus: user.accountStatus,
-                profilePicture: user.profilePicture
+                profilePicture: user.profilePicture,
+                profileComplete: user.isProfileComplete()
             }
         });
     } catch (err) {

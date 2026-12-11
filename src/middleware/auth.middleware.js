@@ -90,4 +90,22 @@ const isVerified = (req, res, next) => {
     next();
 };
 
-module.exports = { auth, admin, isVerified, authorizeRoles };
+/**
+ * canPost
+ * ───────
+ * Posting gate: the user must have finished onboarding (name, state, district).
+ * Suspended accounts are already rejected by `auth`. Admins bypass this check.
+ * Must be used AFTER `auth`.
+ */
+const canPost = (req, res, next) => {
+    if (req.user?.role === 'admin') return next();
+    if (!req.user?.isProfileComplete()) {
+        return res.status(403).json({
+            msg: 'Please add your name and location before posting.',
+            code: 'PROFILE_INCOMPLETE'
+        });
+    }
+    next();
+};
+
+module.exports = { auth, admin, isVerified, canPost, authorizeRoles };

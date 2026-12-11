@@ -11,7 +11,7 @@ router.get('/profile', auth, async (req, res) => {
     try {
         const user = await User.findById(req.user.id).select('-password');
         if (!user) return res.status(404).json({ msg: 'User not found' });
-        res.json(user);
+        res.json({ ...user.toJSON(), profileComplete: user.isProfileComplete() });
     } catch (err) {
         console.error(err.message);
         res.status(500).send('Server Error');
@@ -53,14 +53,30 @@ router.post('/profile-picture', auth, upload.single('image'), async (req, res) =
 // @access  Private
 router.put('/profile', auth, async (req, res) => {
     try {
-        const { name, district, localDistrict, policeStation, phone } = req.body;
+        const { name, district, localDistrict, policeStation, phone, lat, lng } = req.body;
         const user = await User.findById(req.user.id);
         if (!user) return res.status(404).json({ msg: 'User not found' });
 
-        if (name) user.name = name;
-        if (district) user.district = district;
-        if (localDistrict !== undefined) user.localDistrict = localDistrict;
-        if (policeStation !== undefined) user.policeStation = policeStation;
+        if (name !== undefined) {
+            const cleanName = String(name).trim().replace(/\s+/g, ' ');
+            if (cleanName.length < 2 || cleanName.length > 60) {
+                return res.status(400).json({ msg: 'Please enter your full name.' });
+            }
+            user.name = cleanName;
+        }
+        if (district) user.district = String(district).trim();           // state
+        if (localDistrict !== undefined) user.localDistrict = String(localDistrict).trim(); // district
+        if (policeStation !== undefined) user.policeStation = String(policeStation).trim();
+
+        // Optional GPS position
+        if (lat !== undefined && lng !== undefined) {
+            const latNum = Number(lat);
+            const lngNum = Number(lng);
+            if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || Math.abs(latNum) > 90 || Math.abs(lngNum) > 180) {
+                return res.status(400).json({ msg: 'Invalid location.' });
+            }
+            user.location = { type: 'Point', coordinates: [lngNum, latNum] };
+        }
         
         if (phone) {
             // Normalize and validate Indian mobile number
@@ -82,7 +98,7 @@ router.put('/profile', auth, async (req, res) => {
         }
 
         await user.save();
-        res.json({ msg: 'Profile updated successfully', user });
+        res.json({ msg: 'Profile updated successfully', user: { ...user.toJSON(), profileComplete: user.isProfileComplete() } });
     } catch (err) {
         console.error(err.message);
         res.status(500).send('Server Error');
