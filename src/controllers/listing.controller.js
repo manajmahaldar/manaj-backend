@@ -1,148 +1,71 @@
 const Listing = require('../models/Listing');
-const User = require('../models/User'); // Added User import for role-based filtering
-const { uploadToCloudinary } = require('../config/cloudinary');
+const User = require('../models/User'); // for role-based filtering
+const { uploadPostFiles, MAX_POST_PHOTOS } = require('../config/cloudinary');
 const { clearCache } = require('../middleware/cache');
 const FraudService = require('../services/FraudService');
+const { buildPostFields } = require('../services/postInput');
+const { buildFeedQuery, feedSort, pageParams } = require('../services/feedQuery');
+
+const SELLER_FIELDS = 'name district localDistrict policeStation verifiedStatus role profilePicture';
 
 exports.createListing = async (req, res) => {
     try {
-        const { productName, category, price, mrp, district, localDistrict, policeStation, description, phoneNumber, quantity, unit } = req.body;
-        
-        if (!productName || !price || !district || (category !== 'Equipment' && !mrp)) {
-            return res.status(400).json({ msg: 'Product Name, Price, MRP, and District are required.' });
-        }
-
-        // Upload files to Cloudinary, separating photos and video
-        const photos = [];
-        let video = '';
-        if (req.files && req.files.length > 0) {
-            for (const file of req.files) {
-                const isVideo = file.mimetype.startsWith('video/');
-                const url = await uploadToCloudinary(file.buffer, { resource_type: isVideo ? 'video' : 'image' }).then(r => r.secure_url);
-                if (isVideo) {
-                    video = url;
-                } else {
-                    photos.push(url);
-                }
-            }
-        }
-
-        // Only admins cannot list
         if (req.user.role === 'admin') {
             return res.status(403).json({ msg: 'Admin cannot list products' });
         }
 
-        const validCategory = ['Spawn', 'Fingerling', 'Feed', 'Medicine', 'Fish', 'Equipment', 'Fresh Fish', 'Prawns', 'Crabs', 'Dry Fish', 'Shellfish'].includes(category)
-            ? category
-            : 'Fish';
+        const fields = buildPostFields(req.body, req.user, 'sell');
+        if (!fields.district) return res.status(400).json({ msg: 'Choose your state and district.' });
+        if (!fields.phoneNumber) return res.status(400).json({ msg: 'Add a mobile number.' });
+
+        const { photos, video } = await uploadPostFiles(req.files);
 
         const fraudResult = await FraudService.detectListingSpam(req.user.id, {
-            productName, category: validCategory, description: description || productName
+            productName: fields.productName, category: fields.category, description: fields.description || fields.productName
         }, 'Listing');
 
-        const newListing = new Listing({
+        const listing = await Listing.create({
+            ...fields,
             sellerId: req.user.id,
-            productName,
-            category: validCategory,
-            price: String(price),
-            mrp: mrp ? String(mrp) : '',
-            district: district || 'West Bengal',
-            localDistrict: localDistrict || '',
-            policeStation: policeStation || '',
-            description: description || `Listing for ${productName}`,
             photos,
             video,
-            phoneNumber: phoneNumber || req.user.phone || 'Not provided',
-            quantity: quantity || '1',
-            unit: unit || 'kg',
             status: 'approved', // Live immediately; admin can reject or delete later
             isFlagged: fraudResult.isFlagged,
             fraudReason: fraudResult.reason,
             fraudScore: fraudResult.fraudScore
         });
 
-        await newListing.save();
         clearCache('/api/listings');
-        res.json(newListing);
+        res.status(201).json(listing);
     } catch (err) {
+        if (err.status === 400 || err.name === 'ValidationError') {
+            return res.status(400).json({ msg: err.status === 400 ? err.message : 'Please check the form and try again.' });
+        }
         console.error('Error creating listing:', err);
-        res.status(500).json({ msg: err.message || 'Server error creating listing' });
+        res.status(500).json({ msg: 'Could not create the listing. Please try again.' });
     }
 };
 
 exports.getListings = async (req, res) => {
     try {
-        const { category, district, search, minPrice, maxPrice, sellerRole, page = 1, limit = 12 } = req.query;
-        let query = { status: 'approved' };
-        
-        if (category) {
-            query.category = { $in: String(category).split(',') };
-        }
-        if (district) {
-            query.district = String(district);
-        }
-        if (sellerRole) {
-            const usersWithRole = await User.find({ role: String(sellerRole) }).select('_id').lean();
-            const userIds = usersWithRole.map(u => u._id);
-            query.sellerId = { $in: userIds };
-        }
-        if (search) {
-            const rawSearch = String(search).trim();
-            const searchStr = rawSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // escape regex
-            const regex = new RegExp(searchStr, 'i');
-            
-            const orConditions = [
-                { productName: regex },
-                { category: regex },
-                { description: regex },
-                { district: regex },
-                { localDistrict: regex },
-                { policeStation: regex },
-            ];
-
-            const lower = rawSearch.toLowerCase();
-            if (lower.includes('seed') || lower.includes('seeds')) {
-                orConditions.push({ category: { $in: ['Fingerling', 'Spawn', 'Fish Seed', 'Seed'] } });
-            }
-            if (lower.includes('feed') || lower.includes('feeds') || lower.includes('food')) {
-                orConditions.push({ category: { $in: ['Feed', 'Fish Feed'] } });
-            }
-            if (lower.includes('medicine') || lower.includes('medicines') || lower.includes('treatment') || lower.includes('chemical')) {
-                orConditions.push({ category: { $in: ['Medicine', 'Fish Medicine'] } });
-            }
-            if (lower.includes('equipment') || lower.includes('equipments') || lower.includes('tool') || lower.includes('tools') || lower.includes('net') || lower.includes('aerator')) {
-                orConditions.push({ category: { $in: ['Equipment', 'Fish Equipment'] } });
-            }
-            if (lower.includes('fish') || lower.includes('fishes')) {
-                orConditions.push({ category: { $in: ['Fish', 'Fingerling', 'Spawn'] } });
-            }
-
-            query.$or = orConditions;
-        }
-
-        const pageNumber = Number.parseInt(page, 10);
-        const limitNumber = Number.parseInt(limit, 10);
-        const safePage = Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1;
-        const safeLimit = Number.isFinite(limitNumber) && limitNumber > 0 ? limitNumber : 12;
-        const skip = (safePage - 1) * safeLimit;
+        const { page, limit, skip } = pageParams(req.query);
+        const query = await buildFeedQuery(req.query, {
+            nameField: 'productName', priceField: 'price', descField: 'description', ownerField: 'sellerId'
+        });
 
         const [listings, total] = await Promise.all([
             Listing.find(query)
-                .populate('sellerId', 'name district localDistrict policeStation verifiedStatus role profilePicture')
-                .sort({ createdAt: -1 })
+                .populate('sellerId', SELLER_FIELDS)
+                .sort(feedSort(req.query.sort, 'price'))
                 .skip(skip)
-                .limit(safeLimit)
-                .lean(), // Performance: Reduce overhead by returning plain JS objects
+                .limit(limit)
+                .lean(),
             Listing.countDocuments(query)
         ]);
 
         res.json({
             listings,
-            pagination: {
-                total,
-                page: safePage,
-                pages: Math.ceil(total / safeLimit)
-            }
+            pagination: { total, page, pages: Math.ceil(total / limit) }
         });
     } catch (err) {
         console.error('Error in getListings:', err);
@@ -152,12 +75,11 @@ exports.getListings = async (req, res) => {
 
 exports.getListingById = async (req, res) => {
     try {
-        const listing = await Listing.findById(req.params.id)
-            .populate('sellerId', 'name district localDistrict policeStation verifiedStatus role profilePicture')
-            .lean();
+        const listing = await Listing.findById(req.params.id).populate('sellerId', SELLER_FIELDS).lean();
         if (!listing) return res.status(404).json({ msg: 'Listing not found' });
         res.json(listing);
     } catch (err) {
+        if (err.name === 'CastError') return res.status(404).json({ msg: 'Listing not found' });
         console.error('Error in getListingById:', err);
         res.status(500).send('Server error');
     }
@@ -165,29 +87,26 @@ exports.getListingById = async (req, res) => {
 
 exports.getHomeSummary = async (req, res) => {
     try {
+        const BuyingPost = require('../models/BuyingPost');
         const [fishListings, feedMedicineListings, buyingPosts] = await Promise.all([
-            Listing.find({ status: 'approved', category: { $in: ['Fish', 'Spawn/Seed', 'মাছ', 'পোনা'] } })
-                .populate('sellerId', 'name district localDistrict policeStation verifiedStatus role profilePicture')
+            Listing.find({ status: 'approved', category: { $in: ['fish', 'seed'] } })
+                .populate('sellerId', SELLER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .lean(),
-            Listing.find({ status: 'approved', category: { $in: ['Feed', 'Medicine', 'ফিড', 'ওষুধ'] } })
-                .populate('sellerId', 'name district localDistrict policeStation verifiedStatus role profilePicture')
+            Listing.find({ status: 'approved', category: { $in: ['feed', 'medicine'] } })
+                .populate('sellerId', SELLER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .lean(),
-            require('../models/BuyingPost').find({ status: 'approved' })
+            BuyingPost.find({ status: 'approved' })
                 .populate('traderId', 'name district verifiedStatus role profilePicture')
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .lean()
         ]);
 
-        res.json({
-            fishListings,
-            feedMedicineListings,
-            buyingPosts
-        });
+        res.json({ fishListings, feedMedicineListings, buyingPosts });
     } catch (err) {
         console.error('Error in getHomeSummary:', err);
         res.status(500).send('Server error');
@@ -217,58 +136,42 @@ exports.getMyListings = async (req, res) => {
 
 exports.updateListing = async (req, res) => {
     try {
-        const body = req.body || {};
-        
-        // Only admins cannot list
         if (req.user.role === 'admin') {
             return res.status(403).json({ msg: 'Admin cannot list products' });
         }
-        
-        let updateFields = {};
-        const allowedFields = ['productName', 'category', 'price', 'mrp', 'district', 'localDistrict', 'policeStation', 'description', 'phoneNumber', 'quantity', 'unit'];
-        for (const field of allowedFields) {
-            if (body[field] !== undefined) {
-                if (field === 'mrp') {
-                    updateFields.mrp = body.mrp !== null ? String(body.mrp) : '';
-                } else if (field === 'price') {
-                    updateFields.price = String(body.price);
-                } else {
-                    updateFields[field] = body[field];
-                }
-            }
-        }
 
-        if (req.files && req.files.length > 0) {
-            const photos = [];
-            let video = '';
-            for (const file of req.files) {
-                const isVideo = file.mimetype.startsWith('video/');
-                const url = await uploadToCloudinary(file.buffer, { resource_type: isVideo ? 'video' : 'image' }).then(r => r.secure_url);
-                if (isVideo) {
-                    video = url;
-                } else {
-                    photos.push(url);
-                }
-            }
-            if (photos.length > 0) updateFields.photos = photos;
-            if (video) updateFields.video = video;
-        }
+        const listing = await Listing.findOne({ _id: req.params.id, sellerId: req.user.id });
+        if (!listing) return res.status(404).json({ msg: 'Listing not found or unauthorized' });
 
-        const listing = await Listing.findOneAndUpdate(
-            { _id: req.params.id, sellerId: req.user.id },
-            { $set: updateFields },
-            { new: true }
-        );
+        const fields = buildPostFields(req.body, req.user, 'sell', true);
+        const uploaded = await uploadPostFiles(req.files);
 
-        if (!listing) {
-            return res.status(404).json({ msg: 'Listing not found or unauthorized' });
+        // keepPhotos: JSON list of existing photo URLs to keep (in order). New photos are added after them.
+        if (req.body.keepPhotos !== undefined) {
+            let keep = [];
+            try { keep = JSON.parse(req.body.keepPhotos); } catch { keep = []; }
+            keep = Array.isArray(keep) ? keep.filter((url) => listing.photos.includes(url)) : [];
+            fields.photos = [...keep, ...uploaded.photos];
+        } else if (uploaded.photos.length) {
+            fields.photos = uploaded.photos;
         }
+        if (fields.photos && fields.photos.length > MAX_POST_PHOTOS) {
+            return res.status(400).json({ msg: `You can add up to ${MAX_POST_PHOTOS} photos.` });
+        }
+        if (uploaded.video) fields.video = uploaded.video;
+        if (fields.price !== undefined && fields.price !== listing.price) fields.lastPriceUpdate = Date.now();
+
+        listing.set(fields);
+        await listing.save();
 
         clearCache('/api/listings');
         res.json(listing);
     } catch (err) {
+        if (err.status === 400 || err.name === 'ValidationError') {
+            return res.status(400).json({ msg: err.status === 400 ? err.message : 'Please check the form and try again.' });
+        }
         console.error('Error updating listing:', err);
-        res.status(500).send('Server error');
+        res.status(500).json({ msg: 'Could not save the listing. Please try again.' });
     }
 };
 

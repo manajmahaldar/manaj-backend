@@ -3,20 +3,14 @@ const router = express.Router();
 const Listing = require('../models/Listing');
 const { auth, admin, canPost, authorizeRoles } = require('../middleware/auth.middleware');
 const listingController = require('../controllers/listing.controller');
-const { upload } = require('../config/cloudinary');
+const { postUpload } = require('../config/cloudinary');
+const { createListingRules, updateListingRules } = require('../validators/post.validators');
+const { handleValidationErrors } = require('../middleware/validate.middleware');
 const { cache } = require('../middleware/cache');
 
 // @route   POST api/listings
 // @desc    Create a listing
-router.post('/', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), (req, res, next) => {
-    upload.array('photos', 3)(req, res, (err) => {
-        if (err) {
-            console.error('Multer/Cloudinary Error:', err);
-            return res.status(500).json({ msg: 'Image upload failed', error: err.message });
-        }
-        next();
-    });
-}, listingController.createListing);
+router.post('/', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), postUpload, createListingRules, handleValidationErrors, listingController.createListing);
 
 // @route   GET api/listings/home-summary
 // @desc    Get aggregated listings and posts for the home page in a single query
@@ -40,27 +34,11 @@ router.put('/:id/status', auth, admin, listingController.updateListingStatus);
 
 // @route   PUT api/listings/:id
 // @desc    Update a listing
-router.put('/:id', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), (req, res, next) => {
-    upload.array('photos', 3)(req, res, (err) => {
-        if (err) {
-            console.error('Multer/Cloudinary Error:', err);
-            return res.status(500).json({ msg: 'Image upload failed', error: err.message });
-        }
-        next();
-    });
-}, listingController.updateListing);
+router.put('/:id', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), postUpload, updateListingRules, handleValidationErrors, listingController.updateListing);
 
 // @route   PATCH api/listings/:id
 // @desc    Partial update a listing
-router.patch('/:id', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), (req, res, next) => {
-    upload.array('photos', 3)(req, res, (err) => {
-        if (err) {
-            console.error('Multer/Cloudinary Error:', err);
-            return res.status(500).json({ msg: 'Image upload failed', error: err.message });
-        }
-        next();
-    });
-}, listingController.updateListing);
+router.patch('/:id', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatchery', 'trader'), postUpload, updateListingRules, handleValidationErrors, listingController.updateListing);
 
 // @route   DELETE api/listings/:id
 // @desc    Delete a listing
