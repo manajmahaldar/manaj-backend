@@ -39,6 +39,9 @@ const connectDB = async () => {
         });
         console.log(`Connected to MongoDB: ${conn.connection.host}`);
         await seedAdminIfNeeded();
+        // One-time data fix (units that don't fit the category); never blocks start-up
+        require('../migrations/fixUnits').runOnce(conn.connection.db)
+            .catch((e) => console.error(`[migration] fix-units failed: ${e.message}`));
     } catch (err) {
         console.error(`Error connecting to MongoDB: ${err.message}`);
         process.exit(1);
