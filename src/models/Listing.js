@@ -43,6 +43,10 @@ const listingSchema = new mongoose.Schema({
     // Original values the category migration could not convert
     legacy: { type: mongoose.Schema.Types.Mixed, default: undefined },
 
+    // How the post is doing, shown to its owner on "My posts"
+    views:       { type: Number, default: 0 },
+    contactTaps: { type: Number, default: 0 },
+
     // --- Fraud Detection ---
     isFlagged:   { type: Boolean, default: false },
     fraudReason: { type: String, default: '' },

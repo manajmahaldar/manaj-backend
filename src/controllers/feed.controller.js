@@ -121,3 +121,13 @@ exports.getFeed = async (req, res) => {
         res.status(500).json({ msg: 'Could not load posts.' });
     }
 };
+
+/** POST /api/feed/view { kind, id } — adds one view to a live post. Always answers 204. */
+exports.recordView = async (req, res) => {
+    const { kind, id } = req.body || {};
+    const Model = kind === 'buy' ? BuyingPost : Listing;
+    if (/^[0-9a-fA-F]{24}$/.test(String(id || ''))) {
+        Model.updateOne({ _id: id, status: 'approved' }, { $inc: { views: 1 } }).catch(() => {});
+    }
+    res.status(204).end();
+};

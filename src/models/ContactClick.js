@@ -11,6 +11,8 @@ const contactClickSchema = new mongoose.Schema({
         enum: ['call', 'whatsapp'],
         required: true
     },
+    postId:   { type: mongoose.Schema.Types.ObjectId, default: null },
+    postKind: { type: String, enum: ['sell', 'buy', null], default: null },
     targetPhone: {
         type: String,
         default: ''

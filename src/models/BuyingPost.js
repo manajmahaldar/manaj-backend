@@ -62,6 +62,10 @@ const buyingPostSchema = new mongoose.Schema({
         default: 'pending'
     },
 
+    // How the post is doing, shown to its owner on "My posts"
+    views:       { type: Number, default: 0 },
+    contactTaps: { type: Number, default: 0 },
+
     // ── Fraud Detection ───────────────────────────────────────────────────
     isFlagged:   { type: Boolean, default: false },
     fraudReason: { type: String, default: '' },

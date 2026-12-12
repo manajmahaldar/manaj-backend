@@ -51,7 +51,9 @@ exports.revealContact = async (req, res) => {
         // 10-digit Indian numbers get the country code for WhatsApp
         const international = phone.length === 10 ? `91${phone}` : phone;
 
-        ContactClick.create({ userId: req.user.id, type, targetPhone: phone }).catch(() => {});
+        ContactClick.create({ userId: req.user.id, type, targetPhone: phone, postId: post._id, postKind: kind === 'buy' ? 'buy' : 'sell' }).catch(() => {});
+        // Count the tap on the post itself (not when owners tap their own post)
+        if (String(post[owner]) !== String(req.user.id)) Model.updateOne({ _id: post._id }, { $inc: { contactTaps: 1 } }).catch(() => {});
         clearCache('/api/admin/stats');
 
         res.json({ phone: phone.slice(-10), whatsapp: international });
