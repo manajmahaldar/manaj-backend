@@ -22,7 +22,7 @@ const isDone = (doc, priceField) =>
     CATEGORIES.includes(doc.category) && typeof doc[priceField] === 'number' && doc.priceUnit;
 
 /** Build the $set / $unset for one document. */
-const convert = (doc, { priceField, qtyField, extraUnitSources = [] }) => {
+const convert = (doc, { priceField, qtyField }) => {
     const set = {};
     const unset = {};
     const legacy = { ...(doc.legacy || {}) };
@@ -36,15 +36,18 @@ const convert = (doc, { priceField, qtyField, extraUnitSources = [] }) => {
     set.category = cat.category;
     set.subCategory = doc.subCategory || cat.subCategory;
 
-    // Unit: explicit unit field, else words inside quantity / price / packing text
-    const unitHit = normalizeUnit(doc.unit)
+    // Unit: explicit unit field, else a unit written in the quantity / price text.
+    // Numbers are NOT rescaled: real posts showed sellers often picked the wrong
+    // unit (e.g. "₹600 per gm" for feed), so rescaling would invent prices.
+    // gm / ton / mound become kg and the original unit is kept in legacy.unit.
+    const hit = normalizeUnit(doc.unit)
         || unitFromText(doc[qtyField])
         || unitFromText(doc[priceField])
-        || extraUnitSources.map((k) => unitFromText(doc[k])).find(Boolean)
         || { unit: DEFAULT_UNIT[cat.category], factor: 1 };
-    if (doc.unit && !normalizeUnit(doc.unit)) legacy.unit = doc.unit;
+    const unitHit = { unit: hit.unit, factor: 1 };
+    if (doc.unit && (!normalizeUnit(doc.unit) || hit.factor !== 1)) legacy.unit = doc.unit;
 
-    // Price (per unit). A per-ton price becomes a per-kg price, etc.
+    // Price per unit, as the seller typed it
     const price = parseNumber(doc[priceField]);
     if (price === null) {
         legacy[priceField] = doc[priceField];
@@ -109,7 +112,7 @@ const migrate = async (name, opts) => {
     console.log(`Database: ${mongoose.connection.host}/${mongoose.connection.name} (${APPLY ? 'APPLY' : 'dry run'})`);
 
     await migrate('listings', { priceField: 'price', qtyField: 'quantity' });
-    await migrate('buyingposts', { priceField: 'buyingPrice', qtyField: 'requiredQuantity', extraUnitSources: ['packingSize', 'size'] });
+    await migrate('buyingposts', { priceField: 'buyingPrice', qtyField: 'requiredQuantity' });
 
     await mongoose.disconnect();
 })().catch((err) => {
