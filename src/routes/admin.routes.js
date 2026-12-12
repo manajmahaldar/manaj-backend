@@ -7,6 +7,14 @@ const BuyingPost = require('../models/BuyingPost');
 const ContactClick = require('../models/ContactClick');
 const { auth, admin } = require('../middleware/auth.middleware');
 const { cache, clearCache } = require('../middleware/cache');
+const dash = require('../controllers/adminDashboard.controller');
+
+// ── Admin dashboard (overview, users, posts) ───────────────────────────────
+router.get('/overview', auth, admin, cache(60), dash.overview);
+router.get('/people', auth, admin, dash.people);
+router.get('/people/:id', auth, admin, dash.person);
+router.put('/people/:id/status', auth, admin, dash.setStatus);
+router.get('/all-posts', auth, admin, dash.allPosts);
 
 // @route   GET api/admin/stats
 // @desc    Get dashboard stats (Admin only)
@@ -462,6 +470,7 @@ router.delete('/listings/:id', auth, admin, async (req, res) => {
         const listing = await Listing.findByIdAndDelete(req.params.id);
         if (!listing) return res.status(404).json({ msg: 'Listing not found' });
         clearCache('/api/listings');
+        clearCache('/api/admin');
         res.json({ msg: 'Listing removed' });
     } catch (err) {
         res.status(500).send('Server error');
@@ -475,6 +484,7 @@ router.delete('/posts/:id', auth, admin, async (req, res) => {
         const post = await BuyingPost.findByIdAndDelete(req.params.id);
         if (!post) return res.status(404).json({ msg: 'Post not found' });
         clearCache('/api/posts');
+        clearCache('/api/admin');
         res.json({ msg: 'Post removed' });
     } catch (err) {
         res.status(500).send('Server error');
@@ -486,6 +496,9 @@ router.delete('/posts/:id', auth, admin, async (req, res) => {
 router.delete('/users/:id', auth, admin, async (req, res) => {
     try {
         const userId = req.params.id;
+        const target = await User.findById(userId).select('role').lean();
+        if (!target) return res.status(404).json({ msg: 'User not found' });
+        if (target.role === 'admin') return res.status(400).json({ msg: 'Admin accounts cannot be deleted here' });
         
         // 1. Delete user's listings
         await Listing.deleteMany({ sellerId: userId });
@@ -495,6 +508,9 @@ router.delete('/users/:id', auth, admin, async (req, res) => {
         
         // 3. Delete the user
         await User.findByIdAndDelete(userId);
+        clearCache('/api/listings');
+        clearCache('/api/posts');
+        clearCache('/api/admin');
         
         res.json({ msg: 'User and all related data removed successfully' });
     } catch (err) {
