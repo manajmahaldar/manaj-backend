@@ -28,6 +28,40 @@ exports.trackClick = async (req, res) => {
     }
 };
 
+// @desc    Give a signed-in user the phone number for a post and record the click
+// @route   POST /api/contact-clicks/reveal  { kind: 'sell'|'buy', id, type: 'call'|'whatsapp' }
+// @access  Signed in. Phone numbers are not part of any public listing response.
+exports.revealContact = async (req, res) => {
+    try {
+        const { kind, id, type } = req.body;
+        if (!['call', 'whatsapp'].includes(type)) return res.status(400).json({ msg: 'Invalid contact type.' });
+        const Model = kind === 'buy' ? require('../models/BuyingPost') : require('../models/Listing');
+        const owner = kind === 'buy' ? 'traderId' : 'sellerId';
+
+        const post = await Model.findOne({ _id: id, status: 'approved' }, { phoneNumber: 1, [owner]: 1 }).lean();
+        if (!post) return res.status(404).json({ msg: 'This post is no longer available.' });
+
+        let phone = String(post.phoneNumber || '').replace(/\D/g, '');
+        if (!phone) {
+            const User = require('../models/User');
+            const owner_ = await User.findById(post[owner], { phone: 1 }).lean();
+            phone = String(owner_?.phone || '').replace(/\D/g, '');
+        }
+        if (!phone) return res.status(404).json({ msg: 'The seller has not added a phone number.' });
+        // 10-digit Indian numbers get the country code for WhatsApp
+        const international = phone.length === 10 ? `91${phone}` : phone;
+
+        ContactClick.create({ userId: req.user.id, type, targetPhone: phone }).catch(() => {});
+        clearCache('/api/admin/stats');
+
+        res.json({ phone: phone.slice(-10), whatsapp: international });
+    } catch (err) {
+        if (err.name === 'CastError') return res.status(404).json({ msg: 'This post is no longer available.' });
+        console.error('Error revealing contact:', err);
+        res.status(500).json({ msg: 'Server error' });
+    }
+};
+
 // @desc    Get Call Now & WhatsApp click analytics for admin
 // @route   GET api/admin/contact-clicks/stats
 // @access  Admin only

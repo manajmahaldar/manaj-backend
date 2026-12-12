@@ -14,11 +14,11 @@ router.post('/', auth, canPost, authorizeRoles('user', 'seller', 'farmer', 'hatc
 
 // @route   GET api/listings/home-summary
 // @desc    Get aggregated listings and posts for the home page in a single query
-router.get('/home-summary', cache(1800), listingController.getHomeSummary);
+router.get('/home-summary', cache(60), listingController.getHomeSummary);
 
 // @route   GET api/listings
 // @desc    Get all approved listings
-router.get('/', cache(3600), listingController.getListings);
+router.get('/', cache(60), listingController.getListings);
 
 // @route   GET api/listings/my-listings
 // @desc    Get user's own listings (must be BEFORE /:id)
@@ -26,7 +26,7 @@ router.get('/my-listings', auth, listingController.getMyListings);
 
 // @route   GET api/listings/:id
 // @desc    Get single listing
-router.get('/:id', cache(1800), listingController.getListingById);
+router.get('/:id', cache(60), listingController.getListingById);
 
 // @route   PUT api/listings/:id/status
 // @desc    Approve/Reject listing (Admin only)

@@ -54,7 +54,7 @@ exports.getListings = async (req, res) => {
         });
 
         const [listings, total] = await Promise.all([
-            Listing.find(query)
+            Listing.find(query, { phoneNumber: 0 })
                 .populate('sellerId', SELLER_FIELDS)
                 .sort(feedSort(req.query.sort, 'price'))
                 .skip(skip)
@@ -75,7 +75,7 @@ exports.getListings = async (req, res) => {
 
 exports.getListingById = async (req, res) => {
     try {
-        const listing = await Listing.findById(req.params.id).populate('sellerId', SELLER_FIELDS).lean();
+        const listing = await Listing.findById(req.params.id, { phoneNumber: 0 }).populate('sellerId', SELLER_FIELDS + ' createdAt').lean();
         if (!listing) return res.status(404).json({ msg: 'Listing not found' });
         res.json(listing);
     } catch (err) {
@@ -89,17 +89,17 @@ exports.getHomeSummary = async (req, res) => {
     try {
         const BuyingPost = require('../models/BuyingPost');
         const [fishListings, feedMedicineListings, buyingPosts] = await Promise.all([
-            Listing.find({ status: 'approved', category: { $in: ['fish', 'seed'] } })
+            Listing.find({ status: 'approved', category: { $in: ['fish', 'seed'] } }, { phoneNumber: 0 })
                 .populate('sellerId', SELLER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .lean(),
-            Listing.find({ status: 'approved', category: { $in: ['feed', 'medicine'] } })
+            Listing.find({ status: 'approved', category: { $in: ['feed', 'medicine'] } }, { phoneNumber: 0 })
                 .populate('sellerId', SELLER_FIELDS)
                 .sort({ createdAt: -1 })
                 .limit(8)
                 .lean(),
-            BuyingPost.find({ status: 'approved' })
+            BuyingPost.find({ status: 'approved' }, { phoneNumber: 0 })
                 .populate('traderId', 'name district verifiedStatus role profilePicture')
                 .sort({ createdAt: -1 })
                 .limit(8)

@@ -209,6 +209,7 @@ const { isVerified, auth } = require('./middleware/auth.middleware');
 // Routes
 app.use('/api/auth', require('./routes/auth.routes.js'));
 app.use('/api/users', require('./routes/user.routes.js'));
+app.use('/api/feed', require('./routes/feed.routes.js'));
 app.use('/api/listings', require('./routes/listing.routes.js'));
 app.use('/api/posts', require('./routes/buying-post.routes.js'));
 app.use('/api/orders', require('./routes/order.routes.js'));

@@ -24,6 +24,10 @@ const optionalAuth = async (req, res, next) => {
 // @access  Public / Optional Auth
 router.post('/', optionalAuth, contactClickController.trackClick);
 
+// @route   POST /api/contact-clicks/reveal
+// @desc    Phone number for a post's Call / WhatsApp buttons (signed-in users only); records the click
+router.post('/reveal', auth, contactClickController.revealContact);
+
 // @route   GET /api/contact-clicks/stats
 // @desc    Get contact click analytics (Admin only)
 // @access  Admin

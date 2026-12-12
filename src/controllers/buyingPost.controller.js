@@ -109,7 +109,7 @@ exports.getAllPosts = async (req, res) => {
         });
 
         const [posts, total] = await Promise.all([
-            BuyingPost.find(query)
+            BuyingPost.find(query, { phoneNumber: 0 })
                 .populate('traderId', 'name district verifiedStatus role profilePicture') // public fields only
                 .sort(feedSort(req.query.sort, 'buyingPrice'))
                 .skip(skip)
@@ -138,8 +138,8 @@ exports.updatePostStatus = async (req, res) => {
 
 exports.getPostById = async (req, res) => {
     try {
-        const post = await BuyingPost.findById(req.params.id)
-            .populate('traderId', 'name district verifiedStatus role profilePicture')
+        const post = await BuyingPost.findById(req.params.id, { phoneNumber: 0 })
+            .populate('traderId', 'name district verifiedStatus role profilePicture createdAt')
             .lean();
         if (!post) return res.status(404).json({ msg: 'Post not found' });
         res.json(post);

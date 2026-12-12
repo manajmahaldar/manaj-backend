@@ -1,74 +1,77 @@
 const { client, isConnected } = require('../config/redisClient');
 
 /**
- * Middleware to check cache for GET requests
- * Time to live defaults to 3600 seconds (1 hour)
+ * Short server-side cache for public GET responses, keyed by URL.
+ * Uses Redis when it is connected, otherwise a small in-memory store,
+ * so it also works on a single server without Redis. Entries are cleared
+ * as soon as a post is created, edited or deleted (see clearCache).
+ * Browsers are told to revalidate, so people always see fresh data.
  */
-const cache = (ttl = 3600) => {
-    return async (req, res, next) => {
-        // Skip caching if Redis is not connected
-        if (!isConnected()) {
-            return next();
-        }
+const MAX_MEMORY_ENTRIES = 500;
+const memory = new Map(); // key -> { expires, body }
 
-        // Only cache GET requests
-        if (req.method !== 'GET') {
-            return next();
-        }
-
-        // Use the originalUrl as the cache key to account for queries like ?category=...
-        const key = `cache:${req.originalUrl}`;
-
-        try {
-            // Check if key exists in Redis
-            const cachedResponse = await client.get(key);
-
-            if (cachedResponse) {
-                // If it exists, set headers and return immediately
-                res.set('Cache-Control', `public, max-age=${ttl}`);
-                return res.json(JSON.parse(cachedResponse));
-            } else {
-                // If not, we override res.json to intercept the response and cache it
-                const originalJson = res.json.bind(res);
-
-                res.json = (body) => {
-                    // Cache the successful response
-                    client.setEx(key, ttl, JSON.stringify(body));
-                    // Set Cache-Control header
-                    res.set('Cache-Control', `public, max-age=${ttl}`);
-                    // Send it using the original res.json
-                    return originalJson(body);
-                };
-
-                next();
-            }
-        } catch (err) {
-            console.error('Redis Cache Error: ', err);
-            // If redis fails, just proceed to DB
-            next();
-        }
-    };
+const memoryGet = (key) => {
+    const hit = memory.get(key);
+    if (!hit) return null;
+    if (hit.expires < Date.now()) { memory.delete(key); return null; }
+    return hit.body;
+};
+const memorySet = (key, ttl, body) => {
+    if (memory.size >= MAX_MEMORY_ENTRIES) memory.delete(memory.keys().next().value);
+    memory.set(key, { expires: Date.now() + ttl * 1000, body });
 };
 
-/**
- * Helper function to clear cache globally or for a specific prefix
- * Examples: clearCache('/api/listings'), clearCache('/api/posts')
- */
-const clearCache = async (prefix) => {
-    if (!isConnected()) return;
-    
+const cache = (ttl = 60) => async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    // Never share responses that depend on who is asking
+    if (req.header('x-auth-token') && !req.user) return next();
+
+    const key = `cache:${req.originalUrl}`;
+    const useRedis = isConnected();
     try {
-        const keys = await client.keys(`cache:${prefix}*`);
-        if (keys.length > 0) {
-            await client.del(keys);
+        const cached = useRedis ? await client.get(key) : memoryGet(key);
+        res.set('Cache-Control', 'no-cache');
+        if (cached) {
+            res.set('X-Cache', 'HIT');
+            return res.type('application/json').send(cached);
         }
+        const originalJson = res.json.bind(res);
+        res.json = (body) => {
+            if (res.statusCode === 200) {
+                const text = JSON.stringify(body);
+                if (useRedis) client.setEx(key, ttl, text).catch(() => {});
+                else memorySet(key, ttl, text);
+            }
+            return originalJson(body);
+        };
+        next();
     } catch (err) {
-        console.error('Redis Clear Cache Error: ', err);
+        console.error('Cache error: ', err);
+        next();
     }
 };
 
-module.exports = {
-    cache,
-    clearCache
+// Listings and buying posts both feed the browse endpoint
+const RELATED = { '/api/listings': ['/api/feed'], '/api/posts': ['/api/feed'] };
+
+/**
+ * Clear cached responses whose URL starts with prefix.
+ * Examples: clearCache('/api/listings'), clearCache('/api/posts')
+ */
+const clearCache = async (prefix) => {
+    const prefixes = [prefix, ...(RELATED[prefix] || [])];
+    for (const key of [...memory.keys()]) {
+        if (prefixes.some((p) => key.startsWith(`cache:${p}`))) memory.delete(key);
+    }
+    if (!isConnected()) return;
+    try {
+        for (const p of prefixes) {
+            const keys = await client.keys(`cache:${p}*`);
+            if (keys.length > 0) await client.del(keys);
+        }
+    } catch (err) {
+        console.error('Redis clear cache error: ', err);
+    }
 };
 
+module.exports = { cache, clearCache };
