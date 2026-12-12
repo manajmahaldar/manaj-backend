@@ -304,17 +304,28 @@ exports.verifyOtp = async (req, res) => {
 
 // ── Login ─────────────────────────────────────────────────────────────────────
 exports.login = async (req, res) => {
-    const { email, password } = req.body;
+    // "identifier" is an email or a mobile number; "email" is still accepted for older clients
+    const identifier = String(req.body.identifier || req.body.email || '').trim();
+    const { password } = req.body;
 
-    if (!email || !password) {
-        return res.status(400).json({ msg: 'Email and password are required.' });
+    if (!identifier || !password) {
+        return res.status(400).json({ msg: 'Email or mobile number and password are required.' });
     }
 
     try {
-        const normalizedEmail = email.toLowerCase().trim();
+        const isEmail = identifier.includes('@');
+        const normalizedEmail = identifier.toLowerCase();
+        const mobile = isEmail ? '' : normalizePhone(identifier);
+        if (!isEmail && !/^\d{10}$/.test(mobile)) {
+            return res.status(400).json({ msg: 'Enter a valid email or 10-digit mobile number.' });
+        }
+        // Phones may have been saved with or without the country code
+        const lookup = isEmail
+            ? { email: normalizedEmail }
+            : { phone: { $in: [mobile, `91${mobile}`, `+91${mobile}`] } };
 
         // Fetch user with password (select:false by default)
-        const user  = await User.findOne({ email: normalizedEmail }).select(
+        const user  = await User.findOne(lookup).select(
             '+password +failedLoginAttempts +lockUntil +refreshTokens +passwordChangedAt'
         );
 
@@ -391,7 +402,8 @@ exports.login = async (req, res) => {
                 localDistrict: user.localDistrict,
                 policeStation: user.policeStation,
                 accountStatus: user.accountStatus,
-                profilePicture: user.profilePicture
+                profilePicture: user.profilePicture,
+                profileComplete: user.role === 'admin' || user.isProfileComplete()
             }
         });
     } catch (err) {
