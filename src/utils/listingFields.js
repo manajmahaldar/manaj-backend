@@ -5,7 +5,23 @@
  */
 
 const CATEGORIES = ['fish', 'seed', 'feed', 'medicine', 'equipment'];
-const UNITS = ['piece', 'kg', '1000pcs', 'packet', 'bag', 'litre', 'unit'];
+const UNITS = ['piece', 'kg', 'quintal', 'ton', '1000pcs', 'packet', 'bottle', 'bag', 'litre', 'unit'];
+
+// The units that make sense for each category (bulk trade). The first is the default.
+// Equipment is never sold by weight.
+const CATEGORY_UNITS = {
+    fish:      ['kg', 'quintal', 'ton', 'piece'],
+    seed:      ['1000pcs', 'piece', 'kg'],
+    feed:      ['bag', 'kg', 'ton'],
+    medicine:  ['packet', 'bottle', 'litre', 'kg'],
+    equipment: ['piece', 'unit']
+};
+
+/** A unit allowed for the category, or the category's default. */
+const unitForCategory = (category, unit) => {
+    const allowed = CATEGORY_UNITS[category] || CATEGORY_UNITS.fish;
+    return allowed.includes(unit) ? unit : allowed[0];
+};
 
 // Old category values → [category, subCategory]
 const LEGACY_CATEGORIES = {
@@ -54,7 +70,9 @@ const LEGACY_UNITS = {
     'kg': ['kg', 1], 'kgs': ['kg', 1], 'kilo': ['kg', 1], 'কেজি': ['kg', 1],
     'gm': ['kg', 0.001], 'g': ['kg', 0.001], 'gram': ['kg', 0.001], 'grams': ['kg', 0.001],
     'mound': ['kg', 40], 'maund': ['kg', 40], 'mon': ['kg', 40], 'মণ': ['kg', 40],
-    'ton': ['kg', 1000], 'tons': ['kg', 1000], 'tonne': ['kg', 1000],
+    'ton': ['ton', 1], 'tons': ['ton', 1], 'tonne': ['ton', 1],
+    'quintal': ['quintal', 1], 'quintals': ['quintal', 1], 'qtl': ['quintal', 1], 'কুইন্টাল': ['quintal', 1],
+    'bottle': ['bottle', 1], 'bottles': ['bottle', 1], 'বোতল': ['bottle', 1],
     '1000pcs': ['1000pcs', 1], 'thousand': ['1000pcs', 1], 'hajar': ['1000pcs', 1], 'হাজার': ['1000pcs', 1],
     'packet': ['packet', 1], 'packets': ['packet', 1], 'pack': ['packet', 1], 'pkt': ['packet', 1],
     'bag': ['bag', 1], 'bags': ['bag', 1], 'bosta': ['bag', 1], 'বস্তা': ['bag', 1],
@@ -97,6 +115,8 @@ const round2 = (n) => Math.round(n * 100) / 100;
 module.exports = {
     CATEGORIES,
     UNITS,
+    CATEGORY_UNITS,
+    unitForCategory,
     normalizeCategory,
     categoryAliases,
     normalizeUnit,

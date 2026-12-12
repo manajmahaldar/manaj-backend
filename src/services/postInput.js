@@ -4,10 +4,10 @@
  * older free-text values (e.g. from the AI listing assistant).
  */
 const {
-    normalizeCategory, normalizeUnit, parseNumber, unitFromText, round2
+    normalizeCategory, normalizeUnit, parseNumber, unitFromText, round2, CATEGORY_UNITS, unitForCategory
 } = require('../utils/listingFields');
 
-const DEFAULT_UNIT = { fish: 'kg', seed: '1000pcs', feed: 'bag', medicine: 'packet', equipment: 'unit' };
+const DEFAULT_UNIT = Object.fromEntries(Object.entries(CATEGORY_UNITS).map(([c, units]) => [c, units[0]]));
 
 const clean = (v) => (v === undefined || v === null ? '' : String(v).trim());
 
@@ -72,7 +72,23 @@ const buildPostFields = (body = {}, user = {}, kind = 'sell', partial = false) =
         out.quantityUnit = normalizeUnit(body.quantityUnit)?.unit || fallbackUnit;
     }
 
+    // Only units that make sense for the category (no water pump "per kg")
+    if (out.category || !partial) {
+        if (out.priceUnit) out.priceUnit = unitForCategory(category, out.priceUnit);
+        if (out.quantityUnit) out.quantityUnit = unitForCategory(category, out.quantityUnit);
+    }
+
     if (kind === 'sell' && has('mrp')) out.mrp = parseNumber(body.mrp);
+
+    // Bulk details (all optional)
+    if (body.size !== undefined) out.size = clean(body.size).slice(0, 60);
+    if (body.minOrder !== undefined) { const n = parseNumber(body.minOrder); out.minOrder = n > 0 ? n : null; }
+    if (body.village !== undefined) out.village = clean(body.village).slice(0, 80);
+    const dateKey = kind === 'sell' ? 'availableFrom' : 'neededBy';
+    if (body[dateKey] !== undefined) {
+        const d = body[dateKey] ? new Date(body[dateKey]) : null;
+        out[dateKey] = d && !Number.isNaN(d.getTime()) ? d : null;
+    }
 
     // Description (optional)
     const descKey = kind === 'sell' ? 'description' : 'additionalRequirement';

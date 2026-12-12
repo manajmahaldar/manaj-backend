@@ -27,7 +27,8 @@ const VIEWS = {
 
 const projectionFor = (v) => ({
     category: 1, subCategory: 1, [v.name]: 1, [v.price]: 1, priceUnit: 1, [v.qty]: 1, quantityUnit: 1,
-    district: 1, localDistrict: 1, createdAt: 1, [v.owner]: 1, cover: { $first: '$photos' }
+    district: 1, localDistrict: 1, createdAt: 1, [v.owner]: 1, cover: { $first: '$photos' },
+    size: 1, minOrder: 1
 });
 
 /** Same shape for both views so cards need no special cases. */
@@ -41,6 +42,8 @@ const toItem = (doc, v, kind, sellers) => ({
     priceUnit: doc.priceUnit,
     quantity: doc[v.qty],
     quantityUnit: doc.quantityUnit,
+    size: doc.size || '',
+    minOrder: doc.minOrder || null,
     cover: doc.cover || null,
     state: doc.district,
     district: doc.localDistrict || '',

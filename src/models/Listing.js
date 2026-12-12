@@ -24,10 +24,16 @@ const listingSchema = new mongoose.Schema({
     stock:        { type: Number, default: 0 },
     lastPriceUpdate: { type: Date, default: Date.now },
 
+    // Bulk details
+    size:          { type: String, default: '', trim: true },   // e.g. "2–3 inch", "500 g each"
+    minOrder:      { type: Number, min: 0, default: null },      // smallest order, in quantityUnit
+    availableFrom: { type: Date, default: null },
+
     // Where (defaults to the seller's profile)
     district:      { type: String, required: true },  // state
     localDistrict: { type: String, default: '' },     // district
     policeStation: { type: String, default: '' },
+    village:       { type: String, default: '', trim: true },  // village / area
     location:      { type: pointSchema, default: undefined },
 
     photos:      [{ type: String }],  // Cloudinary URLs, first = cover

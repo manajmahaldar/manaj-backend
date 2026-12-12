@@ -47,6 +47,10 @@ const buyingPostSchema = new mongoose.Schema({
     },
 
     // ── Contact ───────────────────────────────────────────────────────────
+    // Bulk details
+    neededBy: { type: Date, default: null },
+    village:  { type: String, default: '', trim: true },
+
     phoneNumber: { type: String, required: true },
 
     // ── Extra ─────────────────────────────────────────────────────────────
